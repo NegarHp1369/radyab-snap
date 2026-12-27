@@ -1,0 +1,20 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: Vazirmatn;
+  src: url("./fonts/Vazirmatn-Regular.ttf") format("truetype");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Vazirmatn;
+  src: url("./fonts/Vazirmatn-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+
+body {
+  font-family: Vazirmatn, Tahoma, sans-serif;
+  color: #12392e;
+  background: #f7faf6;
+}
