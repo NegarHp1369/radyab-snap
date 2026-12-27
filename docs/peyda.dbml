@@ -1,0 +1,414 @@
+Project Peyda {
+  database_type: 'PostgreSQL'
+  Note: 'Design proposal. Read the PostgreSQL-only indexes below before implementing migrations.'
+}
+
+// CREATE UNIQUE INDEX one_live_chat_ai ON ai_requests (case_id) WHERE purpose = 'chat' AND status IN ('queued', 'streaming');
+// CREATE UNIQUE INDEX one_live_item ON reservations (item_id) WHERE status IN ('active', 'delivered');
+// CREATE UNIQUE INDEX one_live_case ON reservations (case_id) WHERE status IN ('active', 'delivered');
+// CREATE UNIQUE INDEX one_event_per_transition ON case_events (reservation_id, kind) WHERE reservation_id IS NOT NULL;
+
+Enum user_role {
+  passenger
+  operator
+}
+
+Enum case_state {
+  ai_active
+  waiting
+  in_progress
+  closed
+}
+
+Enum item_kind {
+  earbud_case
+  wallet
+  phone
+  bag
+  keys
+  other
+}
+
+Enum sender_kind {
+  passenger
+  operator
+  assistant
+  system
+}
+
+Enum message_state {
+  pending
+  streaming
+  complete
+  cancelled
+  interrupted
+  failed
+}
+
+Enum request_kind {
+  chat
+  summary
+}
+
+Enum request_state {
+  queued
+  streaming
+  succeeded
+  cancelled
+  interrupted
+  failed
+}
+
+Enum reservation_state {
+  active
+  cancelled
+  delivered
+}
+
+Enum event_kind {
+  opened
+  operator_requested
+  accepted
+  transferred
+  reserved
+  cancelled
+  delivered
+  closed
+}
+
+Enum review_state {
+  draft
+  edited
+  approved
+  rejected
+}
+
+Table vehicles {
+  id bigint [pk, increment, not null, note: 'شناسهٔ خودرو']
+  plate text [unique, not null, note: 'پلاک یکسان‌سازی‌شده و یکتا']
+  model text [not null, note: 'مدل خودرو']
+  color text [not null, note: 'رنگ بدنه']
+  Note: '''
+شناسهٔ خودرو سفرهای مسافران را به گزارش‌های راننده وصل می‌کند. ارتباط با راننده تلفنی است.
+تطبیق را با شناسهٔ خودرو شروع کنید. یک کیس مشابه در ماشین دیگر، وسیله‌ای مستقل است.
+در این تمرین برای راننده حساب یا جدول جدا نیاز نداریم. کارشناس توضیحات راننده را در قالب گزارش ثبت می‌کند.
+  '''
+}
+
+Table trips {
+  id bigint [pk, increment, not null, note: 'شناسهٔ سفر']
+  passenger_id bigint [not null, note: 'مسافر صاحب سفر']
+  vehicle_id bigint [not null, note: 'خودروی همین سفر']
+  origin text [not null, note: 'مبدأ']
+  destination text [not null, note: 'مقصد']
+  ended_at timestamptz [not null, note: 'تاریخ و ساعت پایان سفر']
+  indexes {
+    (passenger_id, ended_at)
+    (vehicle_id, ended_at)
+  }
+  Note: '''
+هر سفر به یک مسافر و یک خودرو تعلق دارد. ساعت پایان سفر برای مقایسه با زمان پیدا شدن وسیله مهم است.
+مالک پرونده از مسیر سفر مشخص می‌شود. در جدول پرونده دوباره شناسهٔ مسافر را ذخیره نمی‌کنیم.
+هنگام ثبت گزارش و خواندن پرونده، شناسهٔ مسافر سفر باید با کاربر احراز هویت‌شده یکی باشد.
+  '''
+}
+
+Table users {
+  id bigint [pk, increment, not null, note: 'شناسهٔ حساب']
+  username text [unique, not null, note: 'نام کاربری یکتا']
+  password_hash text [not null, note: 'هش رمز عبور']
+  display_name text [not null, note: 'نام نمایشی برای چت و سابقه']
+  role user_role [not null, note: 'نقش مسافر یا کارشناس']
+  is_active boolean [not null, note: 'مجوز ورود به حساب']
+  Note: '''
+دو نقش مسافر و کارشناس از یک جدول استفاده می‌کنند. هر دو نام و شناسهٔ مستقل دارند.
+بک‌اند در هر درخواست هویت، نقش و مالکیت را بررسی می‌کند. تنها هش رمز در دیتابیس نگهداری می‌شود.
+نقش‌ها ثابت‌اند. در این طرح به جدول مجزا برای نقش‌ها یا حساب راننده نیازی نیست. تغییر نقش یا حذف کاربر نباید تاریخچه را از بین ببرد.
+پیش‌نویس محلی را با شناسهٔ حساب، پرونده و نوع کادر تفکیک کنید تا پس از ورود حساب دیگر نمایش داده نشود.
+  '''
+}
+
+Table internal_notes {
+  id bigint [pk, increment, not null, note: 'شناسهٔ یادداشت']
+  case_id bigint [not null, note: 'پروندهٔ مرتبط']
+  author_id bigint [not null, note: 'کارشناس نویسنده']
+  client_note_id uuid [not null, note: 'شناسهٔ ثابت هنگام ارسال مجدد']
+  body text [not null, note: 'متن داخلی']
+  created_at timestamptz [not null, note: 'زمان ثبت']
+  indexes {
+    (case_id, author_id, client_note_id) [unique]
+    (case_id, created_at)
+  }
+  Note: '''
+یادداشت‌ها در پنل هر دو کارشناس قابل مشاهده‌اند و از متن چت مسافر جدا می‌مانند.
+هر دو کارشناس حق نوشتن یادداشت دارند. در خروجی مسافر، ورودی مدل و استریم چت هیچ یادداشت داخلی قرار ندهید.
+تکرار درخواست با همان شناسه فقط همان یادداشت را برمی‌گرداند.
+  '''
+}
+
+Table driver_reports {
+  id bigint [pk, increment, not null, note: 'شناسهٔ داخلی گزارش']
+  tracking_code text [unique, not null, note: 'کد مستقل گزارش، مثلاً F-71']
+  item_id bigint [not null, note: 'شناسهٔ اولیهٔ وسیله هنگام ثبت']
+  vehicle_id bigint [not null, note: 'خودروی محل کشف']
+  recorded_by bigint [not null, note: 'کارشناس ثبت‌کننده']
+  kind item_kind [not null, note: 'نوع وسیله']
+  description text [not null, note: 'مشخصات و شرح وسیله']
+  found_location text [not null, note: 'محل پیدا شدن در خودرو']
+  found_at timestamptz [not null, note: 'زمان پیدا شدن']
+  private_mark text [not null, note: 'نشانهٔ محرمانهٔ اعلام‌شده توسط راننده']
+  created_at timestamptz [not null, note: 'زمان ثبت گزارش']
+  updated_at timestamptz [not null, note: 'زمان آخرین ویرایش']
+  indexes {
+    (vehicle_id, kind, found_at)
+    item_id
+  }
+  checks {
+    `length(btrim(private_mark)) > 0`
+  }
+  Note: '''
+هر تماس یک گزارش با کد مستقل دارد. بعد از ادغام، هر دو کد به یک وسیله می‌رسند.
+هنگام ثبت، وسیله و گزارش آن را با هم بسازید. اگر پروندهٔ مشابهی پیدا نشد، گزارش را نگه دارید.
+جست‌وجو با هر کد، وسیلهٔ مرجع و مجموعهٔ گزارش‌های آن را برمی‌گرداند. هنگام ویرایش، نتیجهٔ مقایسه را دوباره از روی خودرو، زمان و نوع وسیله محاسبه کنید.
+نشانهٔ محرمانه و کل گزارش راننده از داده‌های ورودی مدل و خروجی مسافر حذف می‌شوند.
+  '''
+}
+
+Table cases {
+  id bigint [pk, increment, not null, note: 'شناسهٔ پرونده']
+  tracking_code text [unique, not null, note: 'کد پیگیری مسافر']
+  trip_id bigint [not null, note: 'سفر انتخاب‌شده توسط مسافر']
+  operator_id bigint [note: 'تنها کارشناس مسئول فعلی یا آخرین مسئول']
+  kind item_kind [not null, note: 'نوع وسیلهٔ گمشده']
+  status case_state [not null, note: 'مرحلهٔ پیگیری پرونده']
+  version bigint [not null, note: 'نسخهٔ وضعیت پرونده و پنل']
+  chat_version bigint [not null, note: 'نسخهٔ پیام‌های قابل مشاهده در چت']
+  created_at timestamptz [not null, note: 'زمان ایجاد']
+  closed_at timestamptz [note: 'زمان بسته شدن']
+  close_reason text [note: 'دلیل بستن پرونده بدون تحویل']
+  indexes {
+    (operator_id, status)
+    (status, kind)
+    trip_id
+  }
+  checks {
+    `close_reason IS NULL OR (status = 'closed' AND length(btrim(close_reason)) > 0)`
+    `version >= 0 AND chat_version >= 0`
+    `(status = 'closed') = (closed_at IS NOT NULL)`
+    `(status IN ('ai_active','waiting') AND operator_id IS NULL) OR (status IN ('in_progress','closed') AND operator_id IS NOT NULL)`
+  }
+  Note: '''
+هر پرونده برای یک سفر و یک وسیلهٔ گمشده است. توضیح اولیه همان اولین پیام عمومی است. هر پرونده یک گفت‌وگو دارد.
+وضعیت‌های دستیار و صف انتظار مسئول ندارند. هنگام قبول، یک به‌روزرسانی شرطی فقط روی پروندهٔ منتظر و بدون مسئول اجرا کنید. تنها یک کارشناس موفق می‌شود.
+در واگذاری فقط مسئول فعلی عوض می‌شود. رزرو همچنان متعلق به همین پرونده است. مسئول قبلی حق پاسخ یا تغییر رزرو را از دست می‌دهد.
+با تغییر پنل، نسخهٔ پرونده افزایش می‌یابد. با تغییر متن عمومی، نسخهٔ چت هم افزایش می‌یابد. پاسخ قدیمی نباید وضعیت جدید را در مرورگر جایگزین کند.
+بستن بدون تحویل به دلیل نیاز دارد. آزاد کردن رزرو، ثبت دلیل و بستن پرونده را با هم انجام دهید.
+  '''
+}
+
+Table messages {
+  id bigint [pk, increment, not null, note: 'شناسهٔ پیام']
+  case_id bigint [not null, note: 'پرونده و محدودهٔ گفت‌وگو']
+  author_id bigint [note: 'نویسندهٔ انسانی پیام']
+  event_id bigint [unique, note: 'رویداد منشأ پیام عمومی، در صورت وجود']
+  client_message_id uuid [note: 'شناسهٔ ارسالی مرورگر برای پیام انسانی']
+  seq_no bigint [not null, note: 'ترتیب پایدار پیام در پرونده']
+  sender sender_kind [not null, note: 'مسافر، کارشناس، دستیار یا سیستم']
+  body text [not null, note: 'متن عمومی یا بخش دریافت‌شده']
+  status message_state [not null, note: 'وضعیت تولید یا دریافت متن']
+  created_at timestamptz [not null, note: 'زمان ایجاد پیام']
+  finished_at timestamptz [note: 'زمان پایان، قطع یا خطای پاسخ']
+  indexes {
+    (case_id, id) [unique]
+    (case_id, seq_no) [unique]
+    (case_id, author_id, client_message_id) [unique]
+  }
+  checks {
+    `(status IN ('pending', 'streaming')) = (finished_at IS NULL)`
+    `seq_no > 0`
+    `(sender IN ('passenger','operator')) = (author_id IS NOT NULL)`
+    `(sender IN ('passenger','operator')) = (client_message_id IS NOT NULL)`
+    `event_id IS NULL OR sender = 'system'`
+  }
+  Note: '''
+فقط پیام‌های قابل نمایش به مسافر در این جدول قرار می‌گیرند. ترتیب داخل هر پرونده مستقل است.
+نویسنده و شناسهٔ سمت کاربر برای پیام انسانی الزامی‌اند. متن تکراری با شناسهٔ جدید پیام تازه است. شناسهٔ تکراری با محتوای متفاوت باید رد شود.
+پیام کاربر را پیش از تماس با مدل ثبت کنید. پیام ناقص می‌تواند بماند، اما وضعیت آن باید شکست، توقف یا قطع ارتباط را نشان دهد.
+هر رویداد حداکثر یک پیام عمومی می‌سازد. فقط نتیجهٔ مجاز را نمایش دهید. دلیل خصوصی رزرو یا لغو را از رویداد کپی نکنید.
+  '''
+}
+
+Table ai_requests {
+  id bigint [pk, increment, not null, note: 'شناسهٔ اجرای مدل']
+  case_id bigint [not null, note: 'محدودهٔ پیام‌های مجاز']
+  trigger_message_id bigint [note: 'پیام مسافر که پاسخ می‌خواهد']
+  output_message_id bigint [unique, note: 'پیام تولیدشده یا در حال تولید دستیار']
+  request_id uuid [unique, not null, note: 'شناسهٔ ثابت این تلاش در ارسال مجدد']
+  purpose request_kind [not null, note: 'پاسخ چت یا تولید خلاصه']
+  attempt_no integer [not null, note: 'شمارهٔ تلاش برای یک پیام']
+  source_chat_version bigint [not null, note: 'نسخهٔ چت هنگام ساخت ورودی']
+  status request_state [not null, note: 'صف، اجرا، موفقیت، توقف، قطع یا خطا']
+  model_name text [not null, note: 'نام مدل یا مدل آزمایشی']
+  input_tokens integer [not null, note: 'تعداد توکن ورودی همراه دستور سیستم']
+  output_tokens integer [not null, note: 'تعداد توکن‌های خروجی تا این لحظه']
+  enqueued_at timestamptz [not null, note: 'زمان ورود درخواست به صف']
+  started_at timestamptz [note: 'شروع درخواست']
+  first_chunk_at timestamptz [note: 'زمان اولین بخش دریافتی']
+  finished_at timestamptz [note: 'زمان پایان']
+  error_code text [note: 'کد خطا بدون متن محرمانه']
+  indexes {
+    (case_id, trigger_message_id, attempt_no) [unique]
+    (case_id, started_at)
+  }
+  checks {
+    `(status IN ('queued', 'streaming')) = (finished_at IS NULL)`
+    `status NOT IN ('streaming','succeeded') OR started_at IS NOT NULL`
+    `attempt_no > 0 AND input_tokens >= 0 AND output_tokens >= 0`
+    `(purpose = 'chat' AND trigger_message_id IS NOT NULL) OR (purpose = 'summary' AND trigger_message_id IS NULL AND output_message_id IS NULL AND input_tokens <= 180)`
+  }
+  Note: '''
+هر تلاش برای پاسخ چت یا خلاصه‌سازی، یک ردیف مستقل دارد. هر ردیف زمان‌ها و مصرف توکن همان تلاش را ثبت می‌کند.
+برای پاسخ چت، یک پیام ورودی و حداکثر یک پیام خروجی داریم. درخواست خلاصه پیام چت جدید نمی‌سازد. شمار درخواست‌ها از تعداد اجراها، زمان اولین بخش و زمان کل از اختلاف زمان‌ها به دست می‌آیند.
+درج پیام و ایجاد اولین کار مدل را با هم ثبت کنید. فقط پردازشی که وضعیت کار را از صف به اجرا تغییر داده باشد، مدل را فراخوانی می‌کند. تکرار همان درخواست کار جدیدی نمی‌سازد. تلاش دوبارهٔ کاربر شمارهٔ جدید می‌گیرد.
+هنگام قبول پرونده، اجرای دستیار را متوقف کنید. پاسخ دیرهنگام تنها در صورت معتبر بودن وضعیت اجرا و نبود کارشناس مسئول قابل ثبت است.
+برای خلاصه، کل ورودی با دستور سیستم حداکثر ۱۸۰ توکن است. فقط چت عمومی همین پرونده را به مدل بدهید. واحد شمارش مطابق تمرین هفتهٔ اول است.
+  '''
+}
+
+Table items {
+  id bigint [pk, increment, not null, note: 'شناسهٔ پایدار وسیله']
+  merged_into_id bigint [note: 'ارجاع به وسیلهٔ مرجع پس از ادغام']
+  merged_by bigint [note: 'کارشناس تأییدکنندهٔ ادغام']
+  merged_at timestamptz [note: 'زمان ادغام']
+  version bigint [not null, note: 'نسخهٔ مشخصات و وضعیت رزرو']
+  created_at timestamptz [not null, note: 'زمان ثبت اولیه']
+  indexes {
+    merged_into_id
+  }
+  checks {
+    `merged_into_id IS NULL OR merged_into_id <> id`
+    `(merged_into_id IS NULL) = (merged_by IS NULL) AND (merged_by IS NULL) = (merged_at IS NULL)`
+  }
+  Note: '''
+این جدول هویت وسیله را نگه می‌دارد. نام و نشانه‌ها در گزارش‌های راننده‌اند. وضعیت وسیله از رزرو مرجع به دست می‌آید.
+مقصد خالی یعنی وسیله مرجع است. پس از تأیید انسانی، شناسهٔ قدیمی را حذف نکنید. برای یافتن مرجع، ارجاع‌ها را تا آخر دنبال کنید. ایجاد چرخه و ادغام با خود ممنوع است.
+در یک تراکنش، دو مرجع را به ترتیب شناسه قفل و مجدداً بررسی کنید. اگر فقط یکی رزرو فعال یا تحویل قطعی دارد، همان مرجع باقی بماند. دو رزرو فعال مانع ادغام‌اند تا مسئول یکی را لغو کند. تعارض تحویل قطعی را هم رد کنید.
+هیچ رزرو جدیدی برای شناسهٔ ادغام‌شده نسازید. پس از قفل، نسخه و مرجع درخواست را دوباره بررسی کنید و درخواست صفحهٔ قدیمی را رد کنید.
+گزارش‌ها و رزروهای لغوشده روی شناسهٔ اولیه باقی می‌مانند. سابقهٔ کامل، همهٔ شناسه‌هایی را در بر می‌گیرد که به یک مرجع رسیده‌اند.
+  '''
+}
+
+Table reservations {
+  id bigint [pk, increment, not null, note: 'شناسهٔ مستقل هر رزرو']
+  item_id bigint [not null, note: 'وسیلهٔ مرجع در زمان رزرو']
+  case_id bigint [not null, note: 'پروندهٔ دریافت‌کننده']
+  reserved_by bigint [not null, note: 'کارشناس ثبت‌کنندهٔ رزرو']
+  status reservation_state [not null, note: 'فعال، لغوشده یا تحویل‌شده']
+  reserved_at timestamptz [not null, note: 'زمان رزرو']
+  reserve_reason text [not null, note: 'دلیل داخلی رزرو']
+  ended_by bigint [note: 'کارشناس لغوکننده یا تحویل‌دهنده']
+  ended_at timestamptz [note: 'زمان لغو یا تحویل']
+  cancel_reason text [note: 'دلیل داخلی لغو']
+  indexes {
+    (case_id, id) [unique]
+    (item_id, reserved_at)
+    (case_id, reserved_at)
+  }
+  checks {
+    `length(btrim(reserve_reason)) > 0`
+    `(status = 'active') = (ended_at IS NULL) AND (ended_at IS NULL) = (ended_by IS NULL)`
+    `(status = 'cancelled') = (cancel_reason IS NOT NULL)`
+    `cancel_reason IS NULL OR length(btrim(cancel_reason)) > 0`
+    `ended_at IS NULL OR ended_at >= reserved_at`
+  }
+  Note: '''
+رزرو پیوند یک پرونده با یک وسیلهٔ مرجع است. در این طرح، تحویل وضعیت پایانی همان رزرو است.
+برای هر وسیله فقط یک ردیف فعال یا تحویل‌شده مجاز است. ردیف لغوشده به‌عنوان سابقه می‌ماند. بعد از تحویل، تغییر دوبارهٔ وضعیت رزرو ممنوع است.
+در این طرح هر پرونده یک وسیله را پیگیری می‌کند، بنابراین هم‌زمان فقط یک رزرو فعال برای آن مجاز است. این انتخاب طراحی تیم است.
+عملیات لغو و تحویل را با شناسهٔ خود رزرو، وضعیت فعال و مجوز مسئول فعلی انجام دهید. تکرار لغو رزرو قبلی روی رزرو بعدی اثری ندارد.
+اگر زمان تحویل ثبت شد، وضعیت تحویل، بستن پرونده، رویداد و پیام عمومی را در یک تراکنش قطعی کنید. تکرار پس از قطع پاسخ باید نتیجهٔ قبلی را بازگرداند.
+CREATE UNIQUE INDEX one_live_item ON reservations (item_id) WHERE status IN ('active', 'delivered');
+CREATE UNIQUE INDEX one_live_case ON reservations (case_id) WHERE status IN ('active', 'delivered');
+  '''
+}
+
+Table case_events {
+  id bigint [pk, increment, not null, note: 'شناسهٔ رویداد']
+  case_id bigint [not null, note: 'پروندهٔ مربوط']
+  reservation_id bigint [note: 'رزرو به‌کاررفته در رویداد']
+  actor_id bigint [not null, note: 'کاربری که عملیات را انجام داده است']
+  new_operator_id bigint [note: 'مسئول جدید در قبول یا واگذاری']
+  kind event_kind [not null, note: 'نوع عملیات']
+  request_id uuid [not null, note: 'کلید تکرارناپذیری عملیات']
+  request_hash text [not null, note: 'اثرانگشت ورودی برای تشخیص تغییر محتوا']
+  occurred_at timestamptz [not null, note: 'زمان دقیق رویداد']
+  indexes {
+    (case_id, id) [unique]
+    (actor_id, kind, request_id) [unique]
+    (case_id, occurred_at)
+  }
+  checks {
+    `(kind IN ('reserved','cancelled','delivered')) = (reservation_id IS NOT NULL)`
+    `(kind IN ('accepted','transferred')) = (new_operator_id IS NOT NULL)`
+  }
+  Note: '''
+هر رویداد، یک سطر ماندگار با زمان و عامل عملیات است. هدف این جدول بازسازی تاریخچه و تشخیص عملیات تکراری است.
+رویدادها را ویرایش یا حذف نکنید. عامل واگذاری، مسئول قبلی است و مسئول جدید جدا ثبت می‌شود. دلایل رزرو و لغو از رزرو و دلیل بستن از پرونده خوانده می‌شود.
+کلید درخواست برای یک عامل و نوع رویداد یکتاست. در یک درخواست بستن همراه با لغو، هر نوع رویداد یک بار ثبت می‌شود. استفادهٔ مجدد از همان کلید و ورودی متفاوت را رد کنید.
+پیش از تکرار یک عملیات موفق، هویت و مجوز مشاهدهٔ نتیجه را بررسی کنید. وضعیت جدید را فقط برای درخواست تازه تغییر دهید.
+CREATE UNIQUE INDEX one_event_per_transition ON case_events (reservation_id, kind) WHERE reservation_id IS NOT NULL;
+  '''
+}
+
+Table chat_summaries {
+  ai_request_id bigint [pk, not null, note: 'همان شناسهٔ داخلی اجرای مدل']
+  model_text text [not null, note: 'متن اولیهٔ تولیدشده']
+  edited_text text [note: 'آخرین متن ویرایش‌شدهٔ کارشناس']
+  status review_state [not null, note: 'پیش‌نویس، ویرایش، تأیید یا رد']
+  revision bigint [not null, note: 'نسخهٔ متن برای جلوگیری از بازنویسی']
+  reviewed_by bigint [note: 'آخرین کارشناس ویرایشگر یا بازبین']
+  reviewed_at timestamptz [note: 'زمان ویرایش یا بازبینی']
+  created_at timestamptz [not null, note: 'زمان ساخته شدن خلاصه']
+  checks {
+    `edited_text IS NULL OR length(btrim(edited_text)) > 0`
+    `status <> 'edited' OR edited_text IS NOT NULL`
+    `status <> 'draft' OR edited_text IS NULL`
+    `revision >= 0`
+    `(status = 'draft') = (reviewed_by IS NULL) AND (reviewed_by IS NULL) = (reviewed_at IS NULL)`
+  }
+  Note: '''
+هر درخواست خلاصه‌سازی حداکثر یک خروجی دارد. پرونده و نسخهٔ مبدأ از درخواست مدل خوانده می‌شوند.
+تنها یک اجرای موفق از نوع خلاصه می‌تواند این خروجی را بسازد. کلید اصلی مشترک، ساخت دو خلاصه برای یک درخواست را ناممکن می‌کند.
+اگر نسخهٔ چت با نسخهٔ مبدأ فرق دارد، خلاصه قدیمی است. پیام تازه را پیش از رزرو در پنل نمایش دهید. برای رزرو نسخهٔ دیده‌شدهٔ گفت‌وگو را با نسخهٔ فعلی بسنجید.
+خروجی دیرهنگام مدل در ردیف اجرای خودش می‌ماند. انتخاب خلاصهٔ جاری بر اساس ترتیب شروع درخواست و تصمیم کارشناس است. ویرایش را با مقایسهٔ نسخهٔ متن ذخیره کنید.
+این خلاصه مختص پشتیبانی است. هنگام قطع مدل، پیگیری پرونده باید همچنان از روی پیام‌ها ممکن باشد.
+  '''
+}
+
+Ref: users.id < trips.passenger_id [delete: restrict]
+Ref: vehicles.id < trips.vehicle_id [delete: restrict]
+Ref: cases.id < internal_notes.case_id [delete: restrict]
+Ref: users.id < internal_notes.author_id [delete: restrict]
+Ref: items.id < driver_reports.item_id [delete: restrict]
+Ref: vehicles.id < driver_reports.vehicle_id [delete: restrict]
+Ref: users.id < driver_reports.recorded_by [delete: restrict]
+Ref: trips.id < cases.trip_id [delete: restrict]
+Ref: users.id < cases.operator_id [delete: restrict]
+Ref: cases.id < messages.case_id [delete: restrict]
+Ref: users.id < messages.author_id [delete: restrict]
+Ref: case_events.(case_id, id) - messages.(case_id, event_id) [delete: restrict]
+Ref: cases.id < ai_requests.case_id [delete: restrict]
+Ref: messages.(case_id, id) < ai_requests.(case_id, trigger_message_id) [delete: restrict]
+Ref: messages.(case_id, id) - ai_requests.(case_id, output_message_id) [delete: restrict]
+Ref: items.id < items.merged_into_id [delete: restrict]
+Ref: users.id < items.merged_by [delete: restrict]
+Ref: items.id < reservations.item_id [delete: restrict]
+Ref: cases.id < reservations.case_id [delete: restrict]
+Ref: users.id < reservations.reserved_by [delete: restrict]
+Ref: users.id < reservations.ended_by [delete: restrict]
+Ref: cases.id < case_events.case_id [delete: restrict]
+Ref: reservations.(case_id, id) < case_events.(case_id, reservation_id) [delete: restrict]
+Ref: users.id < case_events.actor_id [delete: restrict]
+Ref: users.id < case_events.new_operator_id [delete: restrict]
+Ref: ai_requests.id - chat_summaries.ai_request_id [delete: restrict]
+Ref: users.id < chat_summaries.reviewed_by [delete: restrict]

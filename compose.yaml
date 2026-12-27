@@ -1,0 +1,27 @@
+x-postgres: &postgres
+  image: postgres:18-alpine
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U radyab -d $$POSTGRES_DB"]
+    interval: 2s
+    timeout: 4s
+    retries: 20
+
+services:
+  db:
+    <<: *postgres
+    environment:
+      POSTGRES_USER: radyab
+      POSTGRES_PASSWORD: radyab
+      POSTGRES_DB: radyab
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["dev_pg:/var/lib/postgresql"]
+  test-db:
+    <<: *postgres
+    environment:
+      POSTGRES_USER: radyab
+      POSTGRES_PASSWORD: radyab
+      POSTGRES_DB: radyab_test
+    ports: ["127.0.0.1:5433:5432"]
+    tmpfs: ["/var/lib/postgresql"]
+volumes:
+  dev_pg:
