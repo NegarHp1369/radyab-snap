@@ -1,0 +1,39 @@
+name: radyab
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: radyab
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set a random hex password}
+      POSTGRES_DB: radyab
+    volumes:
+      - data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U radyab -d radyab"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  api:
+    image: radyab:${RELEASE:?Set the release SHA}
+    environment:
+      DATABASE_URL: postgresql://radyab:${DB_PASSWORD}@db:5432/radyab
+      PREVIEW_ONLY: "true"
+      LLM_MODE: mock
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-18080}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/v1/ready', timeout=5)"]
+      interval: 5s
+      timeout: 6s
+      retries: 12
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    tmpfs: ["/tmp"]
+volumes:
+  data:
