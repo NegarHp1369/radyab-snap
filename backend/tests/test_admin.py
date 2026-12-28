@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from argon2 import PasswordHasher
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 
 from app.admin.__main__ import save_account
 from app.main import create_app
@@ -204,6 +204,77 @@ async def test_committed_rows_are_visible_but_password_hash_is_not(panel, creden
     finally:
         async with sessions.begin() as session:
             await session.execute(delete(User).where(User.id == user.id))
+
+
+async def test_schema_changes_appear_in_the_same_session(panel, credentials):
+    client, sessions = panel
+    await sign_in(client, credentials[0])
+    listing = "/admin/vehicle/list"
+    path = "/admin/team-labels"
+    before = await client.get(listing)
+    assert before.status_code == 200 and path not in before.text
+    async with sessions.begin() as session:
+        await session.execute(text("ALTER TABLE vehicles ADD COLUMN fleet_code text"))
+        await session.execute(
+            text("CREATE TABLE team_labels (id int PRIMARY KEY, label text, password_hash text)")
+        )
+        await session.execute(
+            text("INSERT INTO team_labels VALUES (1, 'blue-label', 'secret-hash')")
+        )
+    try:
+        changed = await client.get(listing)
+        assert path + "/list" in changed.text
+        assert "fleet_code" in changed.text
+        for suffix in ["/list", "/details/1"]:
+            page = await client.get(path + suffix)
+            assert page.status_code == 200 and "blue-label" in page.text
+            assert "password_hash" not in page.text and "secret-hash" not in page.text
+        async with sessions.begin() as session:
+            await session.execute(
+                text("ALTER TABLE team_labels ADD COLUMN priority text DEFAULT 'urgent-case'")
+            )
+        for suffix in ["/list", "/details/1"]:
+            page = await client.get(path + suffix)
+            assert page.status_code == 200 and "urgent-case" in page.text
+        async with sessions.begin() as session:
+            await session.execute(text("ALTER TABLE team_labels DROP COLUMN priority"))
+        updated = await client.get(path + "/list")
+        assert updated.status_code == 200 and "urgent-case" not in updated.text
+        assert (await client.get(path + "/edit/1")).status_code == 403
+        assert (await client.get(path + "/create")).status_code == 403
+        assert (await client.get(path + "/export/csv")).status_code == 403
+        assert not hasattr(Vehicle, "fleet_code")
+    finally:
+        async with sessions.begin() as session:
+            await session.execute(text("DROP TABLE team_labels"))
+            await session.execute(text("ALTER TABLE vehicles DROP COLUMN fleet_code"))
+    after = await client.get(listing)
+    assert after.status_code == 200 and path not in after.text and "fleet_code" not in after.text
+    assert (await client.get(path + "/list")).status_code == 404
+
+
+async def test_table_without_primary_key_keeps_duplicate_rows(panel, credentials):
+    client, sessions = panel
+    await sign_in(client, credentials[0])
+    async with sessions.begin() as session:
+        await session.execute(text("CREATE TABLE team_samples (tag text)"))
+        await session.execute(text("INSERT INTO team_samples VALUES ('same-tag'), ('same-tag')"))
+    try:
+        page = await client.get("/admin/team-samples/list")
+        assert page.status_code == 200 and page.text.count("same-tag") == 2
+        assert "/team-samples/details/" not in page.text
+        assert (await client.get("/admin/team-samples/edit/1")).status_code == 403
+        async with sessions.begin() as session:
+            await session.execute(text("ALTER TABLE team_samples ADD COLUMN token text"))
+            await session.execute(text("DELETE FROM team_samples"))
+            await session.execute(text("ALTER TABLE team_samples ADD PRIMARY KEY (token)"))
+            await session.execute(text("INSERT INTO team_samples VALUES ('visible', 'secret-key')"))
+        page = await client.get("/admin/team-samples/list")
+        assert "visible" in page.text and "secret-key" not in page.text
+        assert "/team-samples/details/" not in page.text
+    finally:
+        async with sessions.begin() as session:
+            await session.execute(text("DROP TABLE team_samples"))
 
 
 async def test_only_vehicle_model_and_color_are_editable_with_csrf(panel, credentials):

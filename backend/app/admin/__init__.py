@@ -8,18 +8,21 @@ from sqladmin.authentication import login_required
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import RedirectResponse
+from starlette.responses import RedirectResponse, Response
 
 from app.settings import Settings
 
 from .auth import AdminAuth, AdminBoundary, csrf_token
-from .views import register_views
+from .catalog import TeamCatalog
 
 
 class TeamAdmin(Admin):
     @login_required
-    async def index(self, request: Request) -> RedirectResponse:
-        return RedirectResponse(request.url_for("admin:list", identity="case"), status_code=302)
+    async def index(self, request: Request) -> Response:
+        if not self.views:
+            return await self.templates.TemplateResponse(request, "sqladmin/index.html")
+        url = request.url_for("admin:list", identity=self.views[0].identity)
+        return RedirectResponse(url, status_code=302)
 
 
 def mount_admin(app: FastAPI, config: Settings, sessions: async_sessionmaker) -> None:
@@ -35,8 +38,8 @@ def mount_admin(app: FastAPI, config: Settings, sessions: async_sessionmaker) ->
         title="Radyab Admin",
         session_maker=sessions,
         authentication_backend=AdminAuth(config),
+        authorization_backend=TeamCatalog(),
         middlewares=[Middleware(AdminBoundary, origin=config.admin_origin)],
         templates_dir=str(Path(__file__).parent / "templates"),
     )
     panel.templates.env.globals["csrf_token"] = csrf_token
-    register_views(panel)
