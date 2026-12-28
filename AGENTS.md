@@ -1,6 +1,8 @@
 # Working agreement for every coding agent
 
 Read this file, README.md, CONTRIBUTING.md and docs/contracts.md before editing.
+Find the ticket in docs/contracts.md and its owner in docs/team.md. Tell the
+developer the HTTP method, path, allowed role and one failure to test first.
 Use docs/peyda.dbml and the existing migration for the data model. Tell the owner
 if their ticket conflicts with an agreed contract before changing that contract.
 
@@ -30,8 +32,18 @@ if their ticket conflicts with an agreed contract before changing that contract.
   Use English snake_case for Python and JSON, camelCase for TS values, PascalCase
   for React components, and Persian RTL for UI copy. Keep API calls typed.
   No any, broad exception swallowing, debug payload logs or disabled tests.
-- Route changes go through app/main.py. Coordinate before editing shared files,
-  introducing dependencies or changing contracts. Include updated lockfiles.
+- Replace the existing handler in backend/app/<domain>/router.py in place.
+  Remove status_code=501 and Pending when implementing it. Never register the
+  same method and path twice. The six routers already share /api/v1 in main.py.
+  Keep the preview boundary intact. For a route change, update docs/contracts.md,
+  the router and frontend/src/api/paths.ts together, with the consumer.
+- Use apiPaths, apiJson<T> and TanStack React Query v5 for JSON requests.
+  Use useQuery for reads (forward signal) and useMutation for writes. Key private
+  data by account, resource ID and filters. Never cache tokens in query keys.
+  Invalidate affected queries after a successful write. Use abortable fetch for
+  streams. Reuse ApiProvider at the root and a fresh provider per test.
+- Coordinate before editing shared files, introducing dependencies or changing
+  contracts. Include updated lockfiles.
   Add an Alembic revision for schema changes. Never edit a merged migration.
   Check a single head, update DBML and test upgrading a blank database.
 - Integrate via /api/v1. Verify account, role, owner and current assignment on

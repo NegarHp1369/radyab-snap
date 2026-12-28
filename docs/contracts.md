@@ -1,27 +1,87 @@
-# قرارداد اولیهٔ تیم
+# قرارداد مسیرها و درخواست‌های تیم
 
-تنها دو مسیر سلامت در نسخهٔ پایه پیاده شده‌اند. بقیهٔ این سند پیشنهاد شروع کار شش نفر است. تغییر مسیر، قالب داده یا مالکیت را قبل از تغییر کد در همین سند با مصرف‌کننده هماهنگ کنید. بعد از هر ادغام، خروجی `/openapi.json` هم باید با رفتار مستند یکسان باشد.
+پیشوند همهٔ مسیرها `/api/v1` است. در [Swagger محلی](http://127.0.0.1:8000/docs) هر مسیر ناتمام با پاسخ `501` مشخص است. این مسیرها هنوز ورودی، مجوز یا منطق سرویس ندارند و داده‌ای نمی‌خوانند یا تغییر نمی‌دهند. پاسخ نمونه را فقط در تست فرانت استفاده کنید.
 
-## قرارداد HTTP
+## از کجا شروع کنیم؟
 
-همهٔ مسیرها با `/api/v1` شروع می‌شوند. بدنه‌ها JSON با کلیدهای `snake_case` و زمان‌ها با منطقهٔ زمانی و قالب استاندارد ایزو ۸۶۰۱ هستند. برای زمان نمایش از منطقهٔ زمانی کاربر استفاده کنید. در رابط به‌جای شناسهٔ داخلی، کد پیگیری نمایش دهید.
+۱. شمارهٔ تسک را در جدول پیدا کنید. پوشهٔ ستون سوم زیر `backend/app` است. همان تابع را در `router.py` کامل کنید. مسیر تکراری نسازید و برای فیچر معمولی فایل `main.py` را تغییر ندهید.
 
-| بخش | مسیر نسبی پیشنهادی | حداقل قرارداد |
-|---|---|---|
-| وضعیت فعلی | `GET /health` و `GET /ready` | پاسخ موفق `{"status":"ok"}`، خطای آمادگی ۵۰۳ |
-| حساب | `POST /auth/login` و `GET /me` | ورودی نام کاربری و رمز، خروجی توکن و هویت شامل نقش |
-| سفر | `GET /trips` | آرایهٔ سفرهای حساب جاری، بدون ورودی شناسهٔ مسافر |
-| پرونده | `POST /cases`، `GET /cases` و `GET /cases/{id}` | سفر، نوع وسیله، شرح اولیه و شناسهٔ درخواست. خروجی شامل کد پیگیری، وضعیت و نسخه |
-| گفت‌وگو | `POST /cases/{id}/messages` و `GET /cases/{id}/messages?after=0` | متن و `client_message_id` از نوع UUID. ترتیب بر اساس `seq_no` |
-| استریم | `GET /cases/{id}/stream` | رویدادهای `delta`، `done` و `error` با شناسهٔ پرونده، پیام و درخواست |
-| صف | `POST /cases/{id}/request-operator`، `/accept` و `/transfer` زیر همان پرونده | انتقال با شناسهٔ مسئول بعدی. بعد از تغییر، وضعیت و نسخهٔ جدید را برگردانید |
-| یادداشت | `GET` و `POST` در `/cases/{id}/notes` | فقط کارشناسان. نوشتن با `client_note_id` مستقل |
-| وسیله | `POST /driver-reports`، `GET /items` و `POST /items/{id}/merge` | گزارش با کد مستقل. مقصد ادغام و دلیل تصمیم را مشخص کنید |
-| رزرو | `POST /items/{id}/reservations` | شناسهٔ پرونده و دلیل رزرو. نتیجه شامل شناسهٔ خود رزرو |
-| پایان رزرو | `POST /reservations/{id}/cancel` و `POST /reservations/{id}/deliver` | لغو با دلیل. تحویل همراه با بستن پرونده و ثبت پیام |
-| خلاصه | `POST /cases/{id}/summaries` و `PATCH /summaries/{id}` | متن اولیه، نسخهٔ گفت‌وگو، متن و تصمیم بازبین جدا بمانند |
+۲. پیش از پیاده‌سازی، نمونهٔ ورودی، خروجی موفق، نقش مجاز و یک خطا را با مصرف‌کننده هماهنگ کنید. نفر ۲ نمونه‌ها را در تسک ۳ جمع می‌کند. ابتدا تست رفتاری بنویسید. در تابع آماده، `status_code=501` و `Pending` را با کد موفقیت، مدل خروجی و فراخوانی سرویس جایگزین کنید. مجوز و مالکیت را در سرویس بررسی کنید.
+
+۳. در فرانت کلید ستون دوم را از [آدرس‌های مشترک](../frontend/src/api/paths.ts) بگیرید. مثلاً `apiPaths.messages(7)` برای خواندن و ارسال پیام مشترک است. برای تغییر آدرس یا متد، اول با مصرف‌کننده هماهنگ کنید و جدول، مسیریاب و آدرس فرانت را در یک PR به‌روز کنید. تست‌ها از این جدول برای کنترل نام‌ها استفاده می‌کنند.
+
+## مسیرها
+
+| درخواست نسبی | کلید در `apiPaths` | پوشهٔ بک‌اند | تسک | هدف پس از پیاده‌سازی |
+|---|---|---|---|---|
+| `GET /health` | `health` | ورودی اصلی | پایه | سلامت سرور |
+| `GET /ready` | `ready` | ورودی اصلی | پایه | اتصال دیتابیس و مایگریشن، خطای ۵۰۳ هنگام قطعی |
+| `POST /auth/login` | `login` | `accounts` | ۷ | ورود با نام کاربری و رمز، دریافت توکن و نقش |
+| `POST /auth/logout` | `logout` | `accounts` | ۳۵ | خروج از نشست جاری و پاک‌کردن داده‌های حساب در فرانت |
+| `GET /me` | `me` | `accounts` | ۸، ۳۷ | شناسه و نقش کاربر جاری |
+| `GET /trips` | `trips` | `accounts` | ۹ | سفرهای مسافر جاری، بدون دریافت شناسهٔ مسافر |
+| `POST /cases` | `cases` | `chat` | ۱۰ | ثبت هم‌زمان پرونده و پیام اول، دریافت کد پیگیری و نسخه |
+| `GET /cases/{id}` | `caseDetail` | `chat` | ۱۹ | جزئیات مجاز، وضعیت، مسئول، `version` و `chat_version` |
+| `GET /cases/{id}/messages` | `messages` | `chat` | ۱۹ | پیام‌های عمومی به ترتیب `seq_no`، شروع با `after=0` |
+| `POST /cases/{id}/messages` | `messages` | `chat` | ۱۶، ۱۸، ۲۳ | پیام مسافر یا کارشناس مسئول با `client_message_id` ثابت |
+| `POST /cases/{id}/messages/{message_id}/retry` | `retryReply` | `chat` | ۳۶ | تلاش جدید مدل برای همان پیام، بدون ثبت دوبارهٔ پیام مسافر |
+| `GET /cases` | `cases` | `operations` | ۱۲، ۳۹ | فهرست مجاز با فیلترهای `status`، `mine` و `q` |
+| `POST /cases/{id}/request-operator` | `requestOperator` | `operations` | ۲۱ | درخواست کارشناس از طرف مسافر |
+| `POST /cases/{id}/accept` | `accept` | `operations` | ۱۳ | پذیرش اتمیک پروندهٔ منتظر |
+| `GET /operators` | `operators` | `operations` | ۳۱ | همکاران مجاز برای انتقال |
+| `POST /cases/{id}/transfer` | `transfer` | `operations` | ۳۱ | واگذاری به مسئول بعدی با حفظ رزرو |
+| `GET /cases/{id}/notes` | `notes` | `operations` | ۳۸ | یادداشت‌های داخلی برای کارشناسان |
+| `POST /cases/{id}/notes` | `notes` | `operations` | ۳۸ | ثبت با `client_note_id` مستقل از پیام |
+| `GET /vehicles` | `vehicles` | `items` | ۱۱، ۲۴ | انتخاب خودرو برای گزارش و فیلتر کارشناس |
+| `POST /driver-reports` | `driverReports` | `items` | ۱۱ | گزارش با کد مستقل و نشانهٔ خصوصی |
+| `PATCH /driver-reports/{id}` | `driverReport` | `items` | ۴۰ | اصلاح گزارش با حفظ کد و سابقه |
+| `GET /items` | `items` | `items` | ۲۴ | فیلترهای `tracking_code`، `vehicle_id`، `kind` و `status` |
+| `GET /items/{id}` | `item` | `items` | ۲۴، ۳۲ | وسیلهٔ مرجع و گزارش‌های مرتبط |
+| `GET /items/{id}/matches` | `matches` | `items` | ۲۵ | پرونده‌های مشابه و دلیل تطبیق |
+| `POST /items/{id}/merge` | `mergeItem` | `items` | ۳۲، ۳۳ | ادغام با شناسهٔ مرجع مقصد و دلیل تصمیم |
+| `POST /items/{id}/reservations` | `reserveItem` | `reservations` | ۱۴، ۱۵ | رزرو برای پرونده با دلیل، دریافت شناسهٔ رزرو |
+| `POST /reservations/{id}/cancel` | `cancelReservation` | `reservations` | ۲۷، ۲۸ | لغو با شناسهٔ همان رزرو و دلیل |
+| `POST /reservations/{id}/deliver` | `deliver` | `reservations` | ۲۹ | تحویل، بستن پرونده و پیام تأیید در یک تراکنش |
+| `POST /cases/{id}/close` | `closeCase` | `reservations` | ۳۰ | بستن بدون تحویل با دلیل و آزادسازی رزرو فعال |
+| `GET /cases/{id}/events` | `events` | `reservations` | ۲۶ | سابقهٔ عملیات و عامل هر رویداد برای کارشناس |
+| `GET /cases/{id}/stream` | `stream` | `assistant` | ۱۷، ۲۰ | رویدادهای `delta`، `done` و `error` برای همان درخواست |
+| `POST /cases/{id}/stream/cancel` | `cancelStream` | `assistant` | ۲۲ | توقف دستی پاسخ مشخص با `request_id` |
+| `GET /cases/{id}/summaries` | `summaries` | `assistant` | ۴۱، ۴۲ | خواندن خلاصه‌ها و نسخهٔ گفت‌وگو |
+| `POST /cases/{id}/summaries` | `summaries` | `assistant` | ۴۱ | ساخت پیش‌نویس خلاصه برای کارشناس |
+| `PATCH /summaries/{id}` | `summary` | `assistant` | ۴۲ | بازبینی با شناسهٔ `ai_request_id`، حفظ متن اولیه |
+
+## داده و خطا
+
+کلیدهای JSON با `snake_case` و زمان‌ها با منطقهٔ زمانی و قالب استاندارد ایزو ۸۶۰۱ هستند. برای زمان نمایش از منطقهٔ زمانی کاربر استفاده کنید. در رابط به‌جای شناسهٔ داخلی، کد پیگیری نمایش دهید.
 
 توکن را در سرآیند `Authorization: Bearer …` بفرستید. برای استریم دارای سرآیند از `fetch` استفاده کنید. توکن وارد نشانی یا لاگ نشود. برای درخواست بدون هویت معتبر پاسخ ۴۰۱، برای نقش غیرمجاز ۴۰۳، برای پروندهٔ مسافر دیگر ۴۰۴، برای تعارض ۴۰۹ و برای ورودی نامعتبر ۴۲۲ برگردانید. کلاینت باید خطاهای اعتبارسنجی آرایه‌ای FastAPI را نیز مدیریت کند.
+
+## درخواست در فرانت
+
+در [ورودی برنامه](../frontend/src/main.tsx) و پیش‌نمایش، `ApiProvider` آماده است. در پوشهٔ فیچر از [آدرس‌ها](../frontend/src/api/paths.ts) و [تابع درخواست JSON](../frontend/src/api/client.ts) استفاده کنید. در [صفحهٔ وضعیت](../frontend/src/StatusPage.tsx) نمونهٔ قابل‌اجرای یک درخواست عمومی را می‌بینید.
+
+برای مثال، پس از آماده شدن احراز هویت، خواندن سفرها در `frontend/src/features/accounts/useTrips.ts` می‌تواند به این شکل باشد. نوع `Trip` را طبق نمونهٔ پاسخ تأییدشدهٔ تسک ۹ تعریف کنید.
+
+```tsx
+import { useQuery } from "@tanstack/react-query";
+import { apiJson } from "../../api/client";
+import { apiPaths } from "../../api/paths";
+import type { Trip } from "./types";
+
+export function useTrips(accountId: number, token: string) {
+  return useQuery({
+    queryKey: [accountId, apiPaths.trips],
+    queryFn: ({ signal }) => apiJson<Trip[]>(apiPaths.trips, { token, signal }),
+    enabled: Boolean(token),
+  });
+}
+```
+
+- برای خواندن از `useQuery` و برای ثبت یا تغییر از `useMutation` استفاده کنید. در `apiJson` گزینه‌های `method`، `body`، `token`، `signal` و `idempotencyKey` اختیاری‌اند. بدنه را به‌صورت شیء بدهید. پاسخ موفق این تابع باید JSON باشد. خطای HTTP از نوع `ApiError` با `status` و `detail` است.
+- کلید دادهٔ خصوصی را از شناسهٔ حساب، مسیر شامل شناسهٔ منبع و فیلترها بسازید. مثلاً `[accountId, apiPaths.messages(caseId), { after }]`. توکن در کلید قرار نمی‌گیرد. فیلترهای URL را با `URLSearchParams` بسازید.
+- پس از تغییر موفق، فقط دادهٔ مرتبط را با `invalidateQueries` تازه کنید. مثلاً پذیرش پرونده، فهرست صف و جزئیات همان پرونده را تغییر می‌دهد. تلاش مجدد خودکار خاموش است. برای ارسال مجدد همان عملیات، همان شناسه را نگه دارید.
+- استریم پاسخ تدریجی دارد. آن را با `fetch`، سرآیند احراز هویت و `AbortController` بخوانید. هنگام تغییر پرونده استریم قبلی را قطع کنید. هنگام خروج درخواست‌ها را لغو کنید، `queryClient.clear()` را اجرا کنید و نشست را پاک کنید.
+- ورودی فرم و وضعیت باز بودن پنجره محلی‌اند. برای دادهٔ سرور یک نسخهٔ دوم در `useState` نسازید. در تست هر بار یک `ApiProvider` تازه بسازید. [تست صفحهٔ وضعیت](../frontend/src/StatusPage.test.tsx) نمونهٔ موفقیت، خطا و تلاش مجدد است.
 
 ## تغییر وضعیت و هم‌زمانی
 

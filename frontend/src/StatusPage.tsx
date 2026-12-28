@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { apiJson } from "./api/client";
+import { apiPaths } from "./api/paths";
 
 type Status = "checking" | "ready" | "failed";
 
@@ -9,34 +11,20 @@ const messages: Record<Status, string> = {
 };
 
 export function StatusPage() {
-  const [status, setStatus] = useState<Status>("checking");
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    let active = true;
-    async function check() {
-      try {
-        const response = await fetch("/api/v1/ready", {
-          signal: controller.signal,
-          cache: "no-store",
-        });
-        const ok = response.ok && (await response.json()).status === "ok";
-        if (active) setStatus(ok ? "ready" : "failed");
-      } catch {
-        if (active) setStatus("failed");
-      } finally {
-        clearTimeout(timeout);
-      }
-    }
-    void check();
-    return () => {
-      active = false;
-      clearTimeout(timeout);
-      controller.abort();
-    };
-  }, [attempt]);
+  const { data, isFetching, isError, refetch } = useQuery({
+    queryKey: [apiPaths.ready],
+    queryFn: ({ signal }) =>
+      apiJson<{ status: string }>(apiPaths.ready, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+      }),
+    networkMode: "always",
+    refetchOnWindowFocus: false,
+  });
+  const status: Status = isFetching
+    ? "checking"
+    : isError || data?.status !== "ok"
+      ? "failed"
+      : "ready";
 
   return (
     <main className="grid min-h-dvh place-items-center px-6 py-12 text-center">
@@ -82,10 +70,7 @@ export function StatusPage() {
           <button
             type="button"
             className="mt-4 cursor-pointer rounded-lg bg-emerald-800 px-5 py-3 text-white hover:bg-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-4"
-            onClick={() => {
-              setStatus("checking");
-              setAttempt((n) => n + 1);
-            }}
+            onClick={() => void refetch()}
           >
             تلاش دوباره
           </button>
