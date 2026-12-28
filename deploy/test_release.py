@@ -1,5 +1,6 @@
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import call, patch
 
 import release
@@ -8,6 +9,10 @@ SHA = "a" * 40
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_push_shares_existing_compose_and_release_state(self):
+        self.assertEqual(release.CURRENT, Path("/opt/radyab/current"))
+        self.assertEqual(release.PREVIOUS, Path("/opt/radyab/previous"))
+
     def setUp(self):
         self.run = {
             "event": "push",
@@ -49,7 +54,8 @@ class ReleaseTest(unittest.TestCase):
     @patch("release.CURRENT")
     def test_change_during_build_does_not_activate(self, current, head, passed, build, activate):
         current.exists.return_value = False
-        release.main()
+        with self.assertRaises(RuntimeError):
+            release.main(SHA)
         build.assert_called_once_with(SHA)
         activate.assert_not_called()
 
@@ -63,6 +69,32 @@ class ReleaseTest(unittest.TestCase):
         current.read_text.return_value = previous
         activate.side_effect = [subprocess.CalledProcessError(1, "docker"), None]
         with self.assertRaises(subprocess.CalledProcessError):
-            release.main()
+            release.main(SHA)
         self.assertEqual(activate.call_args_list, [call(SHA), call(previous)])
         current.write_text.assert_not_called()
+
+    @patch("release.build")
+    @patch("release.main_head", return_value="b" * 40)
+    def test_request_can_never_deploy_a_different_commit(self, head, build):
+        with self.assertRaises(RuntimeError):
+            release.main(SHA)
+        build.assert_not_called()
+
+    @patch("release.build")
+    @patch("release.passed", return_value=False)
+    @patch("release.main_head", return_value=SHA)
+    def test_unsuccessful_ci_fails_the_job(self, head, passed, build):
+        with self.assertRaises(RuntimeError):
+            release.main(SHA)
+        build.assert_not_called()
+
+    @patch("release.smoke_test")
+    @patch("release.build")
+    @patch("release.passed", return_value=True)
+    @patch("release.main_head", return_value=SHA)
+    @patch("release.CURRENT")
+    def test_redelivery_only_checks_health(self, current, head, passed, build, smoke):
+        current.read_text.return_value = SHA
+        release.main(SHA)
+        smoke.assert_called_once_with()
+        build.assert_not_called()

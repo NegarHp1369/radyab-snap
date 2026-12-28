@@ -1,15 +1,16 @@
-"""Pull the tested main revision. Install separately from the code being deployed."""
+"""Deploy exactly the revision requested by the authenticated CD job."""
 
 import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 REPO = "NegarHp1369/radyab-snap"
-HERE = Path(__file__).resolve().parent
+HERE = Path("/opt/radyab")
 CURRENT = HERE / "current"
 PREVIOUS = HERE / "previous"
 
@@ -33,7 +34,18 @@ def validate(sha):
 
 
 def main_head():
-    return validate(api("git/ref/heads/main")["object"]["sha"])
+    line = subprocess.check_output(
+        [
+            "git",
+            "ls-remote",
+            "--exit-code",
+            f"https://github.com/{REPO}.git",
+            "refs/heads/main",
+        ],
+        text=True,
+        timeout=25,
+    )
+    return validate(line.split()[0])
 
 
 def eligible(run, sha):
@@ -66,11 +78,26 @@ def build(sha):
                 work,
             ],
             check=True,
+            # The temp directory stays private. Docker COPY preserves checkout modes,
+            # and the unprivileged application must be able to read the public code.
+            umask=0o022,
         )
         actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=work, text=True)
         if actual.strip() != sha:
             raise RuntimeError("main changed before build")
-        subprocess.run(["docker", "build", "-t", f"radyab:{sha}", "."], cwd=work, check=True)
+        subprocess.run(
+            [
+                "docker",
+                "build",
+                "--label",
+                "com.radyab.application=radyab",
+                "-t",
+                f"radyab:{sha}",
+                ".",
+            ],
+            cwd=work,
+            check=True,
+        )
 
 
 def activate(sha):
@@ -90,19 +117,45 @@ def activate(sha):
         env={**os.environ, "RELEASE": validate(sha)},
         check=True,
     )
+    smoke_test()
 
 
-def main():
+def smoke_test():
+    def get(path):
+        with urlopen("http://127.0.0.1:18080" + path, timeout=6) as response:
+            return response.read()
+
+    if json.loads(get("/api/v1/ready")).get("status") != "ok":
+        raise RuntimeError("Database is not ready")
+    if b"SwaggerUIBundle" not in get("/docs") or not json.loads(get("/openapi.json")).get("paths"):
+        raise RuntimeError("API documentation is unavailable")
+    scripts = re.findall(rb'<script[^>]+src="(/assets/[^"]+\.js)"', get("/"))
+    if not scripts or not get(scripts[0].decode()):
+        raise RuntimeError("Frontend assets are unavailable")
+
+
+def require_green_head(sha: str) -> None:
+    if main_head() != sha or not passed(sha):
+        raise RuntimeError("Requested version is not the successful main push")
+
+
+def main(sha: str) -> None:
+    require_green_head(validate(sha))
     current = validate(CURRENT.read_text().strip()) if CURRENT.exists() else None
-    sha = main_head()
-    if current == sha or not passed(sha):
+    if current == sha:
+        smoke_test()
         return
     build(sha)
-    if main_head() != sha or not passed(sha):
-        return
+    require_green_head(sha)
     try:
         activate(sha)
-    except subprocess.CalledProcessError:
+    except (
+        subprocess.CalledProcessError,
+        RuntimeError,
+        OSError,
+        ValueError,
+        AttributeError,
+    ):
         if current:
             activate(current)
         raise
@@ -115,4 +168,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) != 2:
+        sys.exit("Expected one full commit SHA")
+    main(sys.argv[1])

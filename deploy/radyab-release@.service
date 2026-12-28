@@ -1,0 +1,16 @@
+[Unit]
+Description=Publish the CI-verified Radyab commit %i
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/radyab
+ExecStart=/usr/bin/flock -w 1200 /opt/radyab/release.lock /usr/bin/python3 -I /opt/radyab/push/release.py %i
+TimeoutStartSec=40min
+PrivateTmp=true
+NoNewPrivileges=true
+UMask=0077
+Environment=GIT_TERMINAL_PROMPT=0
+Environment=DOCKER_CONFIG=/opt/radyab/docker
+Nice=10

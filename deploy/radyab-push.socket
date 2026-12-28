@@ -1,0 +1,13 @@
+[Unit]
+Description=Receive GitHub Actions requests through the Radyab HTTPS gateway
+
+[Socket]
+ListenStream=/opt/radyab/ingress/push.sock
+SocketMode=0660
+SocketGroup=101
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
