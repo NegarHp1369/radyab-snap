@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.admin import mount_admin
 from app.settings import Settings, async_url
 
 WEB = Path(__file__).resolve().parents[2] / "frontend" / "dist"
@@ -16,11 +17,13 @@ WEB = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 def create_app(settings: Settings | None = None, web: Path = WEB) -> FastAPI:
     config = settings or Settings()
+    admin_sessions = async_sessionmaker(expire_on_commit=False)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         engine = create_async_engine(async_url(config.database_url), pool_pre_ping=True)
         app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
+        admin_sessions.configure(bind=engine)
         try:
             yield
         finally:
@@ -64,11 +67,12 @@ def create_app(settings: Settings | None = None, web: Path = WEB) -> FastAPI:
         return app
 
     # Register business routers here, after the public preview boundary.
+    mount_admin(app, config, admin_sessions)
     if (web / "index.html").is_file():
 
         @app.get("/{path:path}", include_in_schema=False)
         async def frontend(path: str) -> FileResponse:
-            if path.split("/", 1)[0] == "api":
+            if path.split("/", 1)[0] in {"api", "admin"}:
                 raise HTTPException(404, "Not found")
             return FileResponse(web / "index.html")
 
