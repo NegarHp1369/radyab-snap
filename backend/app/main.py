@@ -9,10 +9,25 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.accounts.router import router as accounts_router
 from app.admin import mount_admin
+from app.assistant.router import router as assistant_router
+from app.chat.router import router as chat_router
+from app.items.router import router as items_router
+from app.operations.router import router as operations_router
+from app.reservations.router import router as reservations_router
 from app.settings import Settings, async_url
 
 WEB = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+API_PREFIX = "/api/v1"
+BUSINESS_ROUTERS = (
+    accounts_router,
+    chat_router,
+    operations_router,
+    items_router,
+    reservations_router,
+    assistant_router,
+)
 
 
 def create_app(settings: Settings | None = None, web: Path = WEB) -> FastAPI:
@@ -35,7 +50,7 @@ def create_app(settings: Settings | None = None, web: Path = WEB) -> FastAPI:
         openapi_url=None if config.preview_only else "/openapi.json",
     )
     app.state.settings = config
-    api = APIRouter(prefix="/api/v1")
+    api = APIRouter(prefix=API_PREFIX)
 
     @api.get("/health")
     async def health() -> dict[str, str]:
@@ -66,7 +81,9 @@ def create_app(settings: Settings | None = None, web: Path = WEB) -> FastAPI:
 
         return app
 
-    # Register business routers here, after the public preview boundary.
+    # Keep feature routes outside the public preview and ahead of the SPA fallback.
+    for router in BUSINESS_ROUTERS:
+        app.include_router(router, prefix=API_PREFIX)
     mount_admin(app, config, admin_sessions)
     if (web / "index.html").is_file():
 
