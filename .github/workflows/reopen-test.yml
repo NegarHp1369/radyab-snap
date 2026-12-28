@@ -1,0 +1,151 @@
+name: Reopen stories returned to Test
+on:
+  schedule:
+    - cron: '2-59/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check transitions without changing issues
+        type: boolean
+        default: true
+permissions:
+  issues: write
+concurrency:
+  group: radyab-test-reopen
+  cancel-in-progress: false
+jobs:
+  reconcile:
+    if: github.repository == 'NegarHp1369/radyab-snap' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+    steps:
+      - name: Check project access
+        if: env.PROJECT_TOKEN == ''
+        run: echo '::notice::Awaiting PROJECT_TOKEN repository secret with project scope.'
+      - name: Check story history and reopen
+        if: env.PROJECT_TOKEN != ''
+        shell: python
+        env:
+          ISSUE_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          import json, os, re, time, urllib.request
+
+          def graphql(query, **variables):
+              data = json.dumps(dict(query=query, variables=variables)).encode()
+              req = urllib.request.Request("https://api.github.com/graphql", data, {
+                  "Authorization": "Bearer " + os.environ["PROJECT_TOKEN"],
+                  "Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  result = json.load(response)
+              if result.get("errors"):
+                  raise RuntimeError(result["errors"][0]["message"])
+              return result["data"]
+
+          def eligible(issue):
+              return (issue and issue.get("state") == "CLOSED"
+                      and issue["repository"]["nameWithOwner"].lower() == "negarhp1369/radyab-snap"
+                      and re.search(r"\bUS-\d+\b", issue["title"])
+                      and (issue["parent"] or {}).get("number") in range(43, 49))
+
+          def read_item(item_id):
+              return graphql("""
+                query($id: ID!) {
+                  node(id:$id) { ... on ProjectV2Item {
+                    isArchived
+                    fieldValueByName(name:"Status") {
+                      ... on ProjectV2ItemFieldSingleSelectValue { name }
+                    }
+                    content { ... on Issue {
+                      number title state closedAt repository { nameWithOwner } parent { number }
+                      timelineItems(last:50,itemTypes:[PROJECT_V2_ITEM_STATUS_CHANGED_EVENT]) {
+                        nodes { ... on ProjectV2ItemStatusChangedEvent {
+                          previousStatus status createdAt project { id }
+                        }}
+                      }
+                    }}
+                  }}
+                }""", id=item_id)["node"]
+
+          def status(item):
+              return (item.get("fieldValueByName") or {}).get("name")
+
+          def moved(item, project_id):
+              if not item or item["isArchived"] or status(item) != "Test":
+                  return False
+              issue = item["content"]
+              if not eligible(issue):
+                  return False
+              for event in reversed(issue["timelineItems"]["nodes"]):
+                  if event and (event["project"] or {}).get("id") == project_id:
+                      return (event["previousStatus"] == "Done" and event["status"] == "Test"
+                              and event["createdAt"] >= issue["closedAt"])
+              return False
+
+          def run():
+              cursor = None
+              while True:
+                  project = graphql("""
+                    query($cursor:String) {
+                      user(login:"NegarHp1369") { projectV2(number:1) {
+                        id field(name:"Status") { ... on ProjectV2SingleSelectField {
+                          id options { id name }
+                        }}
+                        items(first:80,after:$cursor) {
+                          pageInfo { hasNextPage endCursor }
+                          nodes {
+                            id isArchived
+                            fieldValueByName(name:"Status") {
+                              ... on ProjectV2ItemFieldSingleSelectValue { name }
+                            }
+                            content { ... on Issue {
+                              title number state repository { nameWithOwner } parent { number }
+                            }}
+                          }
+                        }
+                      }}
+                    }""", cursor=cursor)["user"]["projectV2"]
+                  field = project["field"]
+                  test = next(o["id"] for o in field["options"] if o["name"] == "Test")
+                  for row in project["items"]["nodes"]:
+                      if row["isArchived"] or status(row) != "Test" or not eligible(row["content"]):
+                          continue
+                      item = read_item(row["id"])
+                      if not moved(item, project["id"]):
+                          continue
+                      n = item["content"]["number"]
+                      print(f"Verified Done -> Test for #{n}")
+                      if os.environ.get("DRY_RUN") == "true":
+                          continue
+                      req = urllib.request.Request(
+                          f"https://api.github.com/repos/NegarHp1369/radyab-snap/issues/{n}",
+                          b'{"state":"open","state_reason":"reopened"}',
+                          {"Authorization":"Bearer " + os.environ["ISSUE_TOKEN"],
+                           "Content-Type":"application/json"}, method="PATCH")
+                      with urllib.request.urlopen(req, timeout=30) as response:
+                          assert json.load(response)["state"] == "open"
+                      # GitHub status sync may move a reopened issue back to Backlog.
+                      for delay in (2, 4, 8):
+                          time.sleep(delay)
+                          current = read_item(row["id"])
+                          if not current or current["isArchived"] or current["content"]["state"] != "OPEN":
+                              break
+                          if status(current) == "Backlog":
+                              graphql("""
+                                mutation($p:ID!,$i:ID!,$f:ID!,$t:String!) {
+                                  updateProjectV2ItemFieldValue(input:{
+                                    projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$t}
+                                  }) { projectV2Item { id } }
+                                }""", p=project["id"], i=row["id"], f=field["id"], t=test)
+                          elif status(current) != "Test":
+                              break
+                      print(f"Reopened #{n}")
+                  info = project["items"]["pageInfo"]
+                  if not info["hasNextPage"]:
+                      break
+                  cursor = info["endCursor"]
+
+          if __name__ == "__main__":
+              run()
