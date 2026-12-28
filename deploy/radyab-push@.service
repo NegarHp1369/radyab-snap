@@ -1,0 +1,18 @@
+[Unit]
+Description=Check the GitHub identity and wait for one Radyab release
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/radyab/push/dispatch.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=42min
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+UMask=0077
