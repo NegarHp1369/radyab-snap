@@ -1,0 +1,6 @@
+{% extends "sqladmin_original/login.html" %}
+{% block body %}
+  {# The stock login template has no block inside the form. Preserve its markup. #}
+  {% set closing %}<input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}"></form>{% endset %}
+  {{ super() | replace("</form>" | safe, closing) }}
+{% endblock %}

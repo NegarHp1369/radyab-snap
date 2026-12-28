@@ -10,6 +10,8 @@ dependencies = [
   "asyncpg>=0.30,<1",
   "pydantic-settings>=2.7,<3",
   "python-dotenv>=1,<2",
+  "sqladmin[auth]>=0.34.0,<0.35",
+  "argon2-cffi>=25.1,<26",
 ]
 
 [dependency-groups]
