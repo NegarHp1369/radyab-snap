@@ -56,8 +56,10 @@ def csrf_token(request: Request) -> str:
 
 
 async def checked_form(request: Request) -> FormData:
-    form = await request.form(max_files=0, max_fields=8, max_part_size=4096)
+    form = await request.form(max_files=0, max_fields=64, max_part_size=65536)
     token = form.get("csrf_token")
+    if request.method == "DELETE":
+        token = request.headers.get("X-CSRF-Token") or token
     expected = request.session.get("csrf")
     if (
         not expected

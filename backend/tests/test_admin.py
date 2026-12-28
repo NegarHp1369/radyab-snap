@@ -1,6 +1,7 @@
 import re
 import secrets
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from argon2 import PasswordHasher
@@ -9,24 +10,24 @@ from sqlalchemy import delete, text
 
 from app.admin.__main__ import save_account
 from app.main import create_app
-from app.models import User, Vehicle
+from app.models import Base, User, Vehicle
 from app.settings import Settings
 
 ORIGIN = "https://team.test:9443"
-VIEWS = [
-    "case",
-    "case-event",
-    "item",
-    "reservation",
-    "driver-report",
-    "user",
-    "trip",
-    "vehicle",
-    "message",
-    "internal-note",
-    "ai-request",
-    "chat-summary",
-]
+VIEWS = {
+    "case": "cases",
+    "case-event": "case_events",
+    "item": "items",
+    "reservation": "reservations",
+    "driver-report": "driver_reports",
+    "user": "users",
+    "trip": "trips",
+    "vehicle": "vehicles",
+    "message": "messages",
+    "internal-note": "internal_notes",
+    "ai-request": "ai_requests",
+    "chat-summary": "chat_summaries",
+}
 
 
 def test_account_file_preserves_other_settings_and_keeps_only_hashes(tmp_path, monkeypatch):
@@ -64,17 +65,18 @@ def credentials():
 
 
 @pytest.fixture
-async def panel(database_url, credentials, tmp_path):
+async def panel(database_url, credentials, tmp_path, request):
+    origin = getattr(request, "param", ORIGIN)
     settings = Settings(
         _env_file=None,
         database_url=database_url,
-        admin_origin=ORIGIN,
+        admin_origin=origin,
         admin_accounts=credentials[1],
         preview_only=False,
     )
     app = create_app(settings, tmp_path)
     async with app.router.lifespan_context(app):
-        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=origin) as client:
             yield client, app.state.sessions
 
 
@@ -157,6 +159,18 @@ async def test_origin_and_proxy_scheme_are_enforced(panel):
     assert f'action="{ORIGIN}/admin/login"' in login.text
 
 
+@pytest.mark.parametrize(
+    "panel,account", [(ORIGIN, "dev"), ("http://127.0.0.1:8000", "teammate")], indirect=["panel"]
+)
+async def test_team_members_can_open_all_create_forms(panel, credentials, account):
+    client, _ = panel
+    await sign_in(client, credentials[0], account)
+    for view in VIEWS:
+        page = await client.get(f"/admin/{view}/create")
+        assert page.status_code == 200, view
+        assert csrf(page.text)
+
+
 async def test_lists_and_direct_write_routes_are_guarded(panel, credentials):
     client, _ = panel
     assert (await sign_in(client, credentials[0])).status_code == 302
@@ -166,21 +180,21 @@ async def test_lists_and_direct_write_routes_are_guarded(panel, credentials):
         listing = await client.get(path + "/list")
         assert listing.status_code == 200, view
         assert (await client.get(path + "/export/csv")).status_code == 403
-        assert (await client.get(path + "/create")).status_code == 403
+        assert path + "/create" in listing.text
+        assert (await client.post(path + "/create", data={"save": "Save"})).status_code == 403
         assert (await client.post(path + "/import", data={"csrf_token": token})).status_code == 403
-        if view != "vehicle":
-            assert (await client.get(path + "/edit/1")).status_code == 403
+        assert "X-CSRF-Token" in listing.text
     assert (await client.get("/admin/case/list?status=waiting")).status_code == 200
     assert (await client.get("/admin/case/list?status=invalid")).status_code == 400
     assert (await client.get("/admin/user/list?role=passenger")).status_code == 200
     for view in ["case", "reservation", "user"]:
         response = await client.post(
             f"/admin/{view}/edit/1",
-            data={"status": "closed", "role": "operator", "csrf_token": token},
+            data={"status": "closed", "role": "operator", "csrf_token": "invalid"},
         )
         assert response.status_code == 403
         response = await client.request(
-            "DELETE", f"/admin/{view}/delete?pks=1", data={"csrf_token": token}
+            "DELETE", f"/admin/{view}/delete?pks=1", data={"csrf_token": "invalid"}
         )
         assert response.status_code == 403
 
@@ -240,8 +254,28 @@ async def test_schema_changes_appear_in_the_same_session(panel, credentials):
             await session.execute(text("ALTER TABLE team_labels DROP COLUMN priority"))
         updated = await client.get(path + "/list")
         assert updated.status_code == 200 and "urgent-case" not in updated.text
-        assert (await client.get(path + "/edit/1")).status_code == 403
-        assert (await client.get(path + "/create")).status_code == 403
+        edit = await client.get(path + "/edit/1")
+        assert edit.status_code == 200 and "secret-hash" not in edit.text
+        assert 'name="id"' not in edit.text
+        add = await client.get(path + "/create")
+        assert add.status_code == 200 and 'name="id"' in add.text
+        changed = await client.post(
+            path + "/edit/1",
+            data={
+                "label": "updated-label",
+                "password_hash": "bad",
+                "id": "8",
+                "csrf_token": csrf(edit.text),
+                "save": "Save",
+            },
+        )
+        assert changed.status_code == 302
+        async with sessions() as session:
+            assert (await session.execute(text("SELECT * FROM team_labels"))).one() == (
+                1,
+                "updated-label",
+                "secret-hash",
+            )
         assert (await client.get(path + "/export/csv")).status_code == 403
         assert not hasattr(Vehicle, "fleet_code")
     finally:
@@ -277,7 +311,7 @@ async def test_table_without_primary_key_keeps_duplicate_rows(panel, credentials
             await session.execute(text("DROP TABLE team_samples"))
 
 
-async def test_only_vehicle_model_and_color_are_editable_with_csrf(panel, credentials):
+async def test_vehicle_edits_require_csrf_and_do_not_disclose_the_plate(panel, credentials):
     client, sessions = panel
     await sign_in(client, credentials[0])
     plate = "test-" + secrets.token_hex(6)
@@ -288,7 +322,7 @@ async def test_only_vehicle_model_and_color_are_editable_with_csrf(panel, creden
         url = f"/admin/vehicle/edit/{car.id}"
         page = await client.get(url)
         assert page.status_code == 200 and plate not in page.text
-        data = {"model": " 207 ", "color": "blue", "plate": "not-allowed", "save": "Save"}
+        data = {"model": " 207 ", "color": "blue", "plate": "", "save": "Save"}
         assert (await client.post(url, data=data)).status_code == 403
         data["csrf_token"] = csrf(page.text)
         assert (await client.post(url, data=data)).is_redirect
@@ -298,3 +332,197 @@ async def test_only_vehicle_model_and_color_are_editable_with_csrf(panel, creden
     finally:
         async with sessions.begin() as session:
             await session.execute(delete(Vehicle).where(Vehicle.id == car.id))
+
+
+async def test_crud_on_all_project_tables_and_atomic_delete(panel, credentials):
+    client, sessions = panel
+    await sign_in(client, credentials[0], "teammate")
+    token = csrf((await client.get("/admin/vehicle/create")).text)
+    headers = {"X-CSRF-Token": token}
+    suffix = secrets.token_hex(5)
+    timestamp = "2026-01-02 12:00:00"
+    created = []
+
+    async def create(view, **values):
+        response = await client.post(
+            f"/admin/{view}/create",
+            data={
+                "csrf_token": token,
+                "save": "Save and continue editing",
+                **values,
+            },
+        )
+        assert response.status_code == 302, view
+        url = response.headers["location"]
+        assert f"/admin/{view}/edit/" in url
+        pk = int(url.rsplit("/", 1)[1])
+        created.append((view, pk))
+        page = await client.get(url)
+        assert page.status_code == 200 and csrf(page.text) == token
+        assert 'name="password_hash"' not in page.text and 'name="id"' not in page.text
+        return pk
+
+    async def remove(view, ids):
+        return await client.delete(f"/admin/{view}/delete?pks={ids}", headers=headers)
+
+    try:
+        passenger = await create(
+            "user",
+            username="p-" + suffix,
+            password=secrets.token_urlsafe(),
+            display_name="Test passenger",
+            role="passenger",
+            is_active="y",
+        )
+        operator = await create(
+            "user",
+            username="o-" + suffix,
+            password=secrets.token_urlsafe(),
+            display_name="Test operator",
+            role="operator",
+            is_active="y",
+        )
+        vehicle = await create("vehicle", plate="test-" + suffix, model="206", color="blue")
+        spare = await create("vehicle", plate="spare-" + suffix, model="207", color="white")
+        trip = await create(
+            "trip",
+            passenger_id=passenger,
+            vehicle_id=vehicle,
+            origin="start",
+            destination="end",
+            ended_at=timestamp,
+        )
+        case = await create(
+            "case",
+            trip_id=trip,
+            tracking_code="c-" + suffix,
+            kind="wallet",
+            status="in_progress",
+            operator_id=operator,
+        )
+        item = await create("item", version="0")
+        await create(
+            "driver-report",
+            tracking_code="d-" + suffix,
+            item_id=item,
+            vehicle_id=vehicle,
+            recorded_by=operator,
+            kind="wallet",
+            description="wallet",
+            found_location="back seat",
+            found_at=timestamp,
+            private_mark="private",
+        )
+        reservation = await create(
+            "reservation",
+            item_id=item,
+            case_id=case,
+            reserved_by=operator,
+            status="active",
+            reserve_reason="matches",
+        )
+        await create(
+            "case-event",
+            case_id=case,
+            reservation_id=reservation,
+            actor_id=operator,
+            kind="reserved",
+            request_id=str(uuid4()),
+            request_hash="test",
+        )
+        await create(
+            "message",
+            case_id=case,
+            author_id=passenger,
+            client_message_id=str(uuid4()),
+            seq_no=1,
+            sender="passenger",
+            body="private message",
+            status="complete",
+            finished_at=timestamp,
+        )
+        await create(
+            "internal-note",
+            case_id=case,
+            author_id=operator,
+            client_note_id=str(uuid4()),
+            body="private note",
+        )
+        job = await create(
+            "ai-request",
+            case_id=case,
+            request_id=str(uuid4()),
+            purpose="summary",
+            attempt_no=1,
+            source_chat_version=0,
+            status="succeeded",
+            model_name="mock",
+            input_tokens=5,
+            output_tokens=2,
+            enqueued_at=timestamp,
+            started_at=timestamp,
+            finished_at=timestamp,
+        )
+        summary = await create(
+            "chat-summary", ai_request_id=job, model_text="hidden summary", status="draft"
+        )
+        assert summary == job and {view for view, pk in created} == set(VIEWS)
+        page = await client.get(f"/admin/chat-summary/edit/{job}")
+        assert 'name="ai_request_id"' not in page.text and "hidden summary" not in page.text
+
+        # A foreign-key conflict on the second vehicle must leave the first one intact.
+        denied = await remove("vehicle", f"{spare},{vehicle}")
+        assert denied.status_code == 409 and "still in use" in denied.text
+        assert "DELETE FROM" not in denied.text
+        async with sessions() as session:
+            assert await session.get(Vehicle, spare) is not None
+        for view, pk in reversed(created):
+            response = await remove(view, pk)
+            assert response.status_code == 200, view
+            assert response.headers["HX-Redirect"] == f"{ORIGIN}/admin/{view}/list"
+            assert (await client.get(f"/admin/{view}/details/{pk}")).status_code == 404
+    finally:
+        async with sessions.begin() as session:
+            for view, pk in reversed(created):
+                table = Base.metadata.tables[VIEWS[view]]
+                await session.execute(delete(table).where(next(iter(table.primary_key)) == pk))
+
+
+async def test_user_password_write_only_and_duplicate_errors_are_safe(panel, credentials):
+    client, sessions = panel
+    await sign_in(client, credentials[0])
+    token = csrf((await client.get("/admin/user/create")).text)
+    account = "test-" + secrets.token_hex(5)
+    password = secrets.token_urlsafe(16)
+    data = {
+        "username": account,
+        "display_name": "Test",
+        "role": "operator",
+        "is_active": "y",
+        "password": password,
+        "csrf_token": token,
+        "save": "Save and continue editing",
+    }
+    response = await client.post("/admin/user/create", data=data)
+    assert response.status_code == 302
+    url = response.headers["location"]
+    pk = int(url.rsplit("/", 1)[1])
+    try:
+        async with sessions() as session:
+            stored = (await session.get(User, pk)).password_hash
+            assert PasswordHasher().verify(stored, password)
+        duplicate = await client.post("/admin/user/create", data=data)
+        assert duplicate.status_code == 400 and "unique value" in duplicate.text
+        for page in [duplicate, await client.get(url)]:
+            assert all(
+                value not in page.text
+                for value in (password, stored, "password_hash", "INSERT INTO")
+            )
+        update = dict(data, display_name="Changed", password="", password_hash="bad", id="9999")
+        assert (await client.post(url, data=update)).status_code == 302
+        async with sessions() as session:
+            user = await session.get(User, pk)
+            assert user.password_hash == stored and user.display_name == "Changed"
+    finally:
+        async with sessions.begin() as session:
+            await session.execute(delete(User).where(User.id == pk))
