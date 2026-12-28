@@ -6,13 +6,17 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 REPO = "NegarHp1369/radyab-snap"
 HERE = Path("/opt/radyab")
 CURRENT = HERE / "current"
 PREVIOUS = HERE / "previous"
+# The last retry crosses GitHub's observed 60-second cache lifetime.
+CI_RETRY_DELAYS = (5, 10, 20, 30)
 
 
 def api(path):
@@ -20,6 +24,7 @@ def api(path):
         f"https://api.github.com/repos/{REPO}/{path}",
         headers={
             "Accept": "application/vnd.github+json",
+            "Cache-Control": "no-cache",
             "User-Agent": "radyab-release",
         },
     )
@@ -48,21 +53,21 @@ def main_head():
     return validate(line.split()[0])
 
 
-def eligible(run, sha):
-    return (
-        run.get("head_branch") == "main"
-        and run.get("event") == "push"
-        and run.get("head_sha") == sha
-        and run.get("status") == "completed"
-        and run.get("conclusion") == "success"
-    )
+def eligible(run: dict, sha: str) -> bool | None:
+    """Only an unfinished run for the exact main push may be retried."""
+    if run.get("head_branch") != "main" or run.get("event") != "push" or run.get("head_sha") != sha:
+        return False
+    if run.get("status") in {"queued", "in_progress", "waiting", "pending", "requested"}:
+        return None if run.get("conclusion") is None else False
+    return run.get("status") == "completed" and run.get("conclusion") == "success"
 
 
-def passed(sha):
+def passed(sha: str) -> bool | None:
+    """Return None while the successful workflow event is not visible in the API."""
     runs = api(
         "actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1&head_sha=" + validate(sha)
     )["workflow_runs"]
-    return bool(runs) and eligible(runs[0], sha)
+    return None if runs == [] else eligible(runs[0], sha)
 
 
 def build(sha):
@@ -135,8 +140,35 @@ def smoke_test():
 
 
 def require_green_head(sha: str) -> None:
-    if main_head() != sha or not passed(sha):
-        raise RuntimeError("Requested version is not the successful main push")
+    for delay in (*CI_RETRY_DELAYS, None):
+        if main_head() != sha:
+            raise RuntimeError("Requested commit is no longer the main head")
+        try:
+            result = passed(sha)
+        except HTTPError as error:
+            error.close()
+            if error.code not in {408, 500, 502, 503, 504} or (error.headers or {}).get(
+                "Retry-After"
+            ):
+                raise
+            reason = f"GitHub HTTP {error.code}"
+        except URLError as error:
+            if not isinstance(error.reason, (TimeoutError, ConnectionError)):
+                raise
+            reason = "GitHub connection interrupted"
+        except (TimeoutError, ConnectionError):
+            reason = "GitHub connection interrupted"
+        else:
+            if result is True:
+                return
+            if result is False:
+                raise RuntimeError("CI did not succeed for the requested main push")
+            reason = "CI run missing or still pending"
+
+        if delay is None:
+            raise RuntimeError(f"CI verification exhausted for {sha}: {reason}")
+        print(f"{reason} for {sha}. Retrying CI verification in {delay}s", flush=True)
+        time.sleep(delay)
 
 
 def main(sha: str) -> None:

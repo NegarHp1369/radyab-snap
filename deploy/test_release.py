@@ -2,6 +2,7 @@ import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import call, patch
+from urllib.error import HTTPError, URLError
 
 import release
 
@@ -40,12 +41,104 @@ class ReleaseTest(unittest.TestCase):
         self.assertFalse(release.passed(SHA))
 
     @patch("release.api", return_value={"workflow_runs": []})
-    def test_no_run_cannot_deploy(self, api):
-        self.assertFalse(release.passed(SHA))
+    def test_no_run_is_inconclusive(self, api):
+        self.assertIsNone(release.passed(SHA))
 
     def test_malformed_sha_is_refused(self):
         with self.assertRaises(ValueError):
             release.validate("main:latest")
+
+    @patch("time.sleep")
+    @patch("release.api")
+    @patch("release.main_head", return_value=SHA)
+    def test_waits_for_the_matching_run_to_be_visible_and_successful(self, head, api, sleep):
+        pending = {**self.run, "status": "in_progress", "conclusion": None}
+        api.side_effect = [
+            {"workflow_runs": []},
+            {"workflow_runs": [pending]},
+            {"workflow_runs": [self.run]},
+        ]
+        release.require_green_head(SHA)
+        self.assertEqual(sleep.call_args_list, [call(5), call(10)])
+        self.assertEqual(head.call_count, 3)
+
+    @patch("release.build")
+    @patch("time.sleep")
+    @patch("release.api", return_value={"workflow_runs": []})
+    @patch("release.main_head", return_value=SHA)
+    def test_exhaustion_fails_closed_before_build(self, head, api, sleep, build):
+        with self.assertRaisesRegex(RuntimeError, "exhausted"):
+            release.main(SHA)
+        self.assertEqual(api.call_count, 5)
+        self.assertEqual(sleep.call_args_list, [call(5), call(10), call(20), call(30)])
+        build.assert_not_called()
+
+    @patch("time.sleep")
+    @patch("release.api")
+    @patch("release.main_head", return_value=SHA)
+    def test_failure_cancellation_and_mismatched_runs_are_final(self, head, api, sleep):
+        for change in (
+            {"conclusion": "failure"},
+            {"conclusion": "cancelled"},
+            {"head_sha": "b" * 40, "status": "in_progress", "conclusion": None},
+            {"event": "pull_request"},
+            {"head_branch": "feature"},
+        ):
+            with self.subTest(change=change):
+                api.return_value = {"workflow_runs": [{**self.run, **change}]}
+                with self.assertRaisesRegex(RuntimeError, "CI did not succeed"):
+                    release.require_green_head(SHA)
+        sleep.assert_not_called()
+
+    @patch("time.sleep")
+    @patch("release.api", return_value={"workflow_runs": []})
+    @patch("release.main_head", side_effect=[SHA, "b" * 40])
+    def test_stops_waiting_if_main_moves(self, head, api, sleep):
+        with self.assertRaisesRegex(RuntimeError, "no longer"):
+            release.require_green_head(SHA)
+        sleep.assert_called_once_with(5)
+        api.assert_called_once()
+
+    @patch("time.sleep")
+    @patch("release.api")
+    @patch("release.main_head", return_value=SHA)
+    def test_transient_api_errors_are_retried(self, head, api, sleep):
+        api.side_effect = [
+            HTTPError("https://api.github.com", 502, "Bad Gateway", {}, None),
+            URLError(TimeoutError()),
+            ConnectionResetError(),
+            {"workflow_runs": [self.run]},
+        ]
+        release.require_green_head(SHA)
+        self.assertEqual(sleep.call_args_list, [call(5), call(10), call(20)])
+
+    @patch("time.sleep")
+    @patch("release.api")
+    @patch("release.main_head", return_value=SHA)
+    def test_access_denied_and_rate_limits_are_not_retried(self, head, api, sleep):
+        for status, headers in ((401, {}), (403, {}), (429, {}), (503, {"Retry-After": "120"})):
+            with self.subTest(status=status):
+                api.side_effect = HTTPError("https://api.github.com", status, "", headers, None)
+                with self.assertRaises(HTTPError):
+                    release.require_green_head(SHA)
+                self.assertTrue(api.side_effect.closed)
+        sleep.assert_not_called()
+
+    @patch("release.activate")
+    @patch("release.build")
+    @patch("time.sleep")
+    @patch("release.passed", side_effect=[True, None, False])
+    @patch("release.main_head", return_value=SHA)
+    @patch("release.CURRENT")
+    def test_post_build_retry_never_rebuilds_or_activates_a_failed_run(
+        self, current, head, passed, sleep, build, activate
+    ):
+        current.exists.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "CI did not succeed"):
+            release.main(SHA)
+        sleep.assert_called_once_with(5)
+        build.assert_called_once_with(SHA)
+        activate.assert_not_called()
 
     @patch("release.activate")
     @patch("release.build")
