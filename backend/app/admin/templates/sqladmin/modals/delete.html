@@ -1,0 +1,5 @@
+{# The stock confirmation button sends an HTMX DELETE without a form body. #}
+{% set button %}<button id="modal-delete-button" hx-headers='{"X-CSRF-Token":"{{ csrf_token(request) }}"}'{% endset %}
+{% filter replace('<button id="modal-delete-button"' | safe, button) %}
+  {% include "sqladmin_original/modals/delete.html" %}
+{% endfilter %}

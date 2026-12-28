@@ -1,0 +1,5 @@
+{% extends "sqladmin_original/create.html" %}
+{% block submit_buttons_bottom %}
+  <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+  {{ super() }}
+{% endblock %}

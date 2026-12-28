@@ -2,16 +2,24 @@
 
 import logging
 import re
+from collections.abc import Sequence
 
+from argon2 import PasswordHasher
 from sqladmin import Admin, ModelView
 from sqladmin._menu import Menu
+from sqladmin.exceptions import ModelValidationError
 from sqladmin.filters import BooleanFilter, StaticValuesFilter
-from sqladmin.helpers import slugify_class_name
+from sqladmin.forms import WTFORMS_ATTRS
+from sqladmin.helpers import get_object_identifier, slugify_class_name
 from sqlalchemy import JSON, BigInteger, Boolean, Enum, String, Table, func, select
-from sqlalchemy.orm import registry
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import deferred, registry
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from wtforms.validators import DataRequired, Length
+from wtforms import Form
+
+from .forms import build_form, editable_columns
 
 logger = logging.getLogger(__name__)
 
@@ -79,24 +87,79 @@ class TeamView(ModelView):
         return self.get_list_columns()
 
 
-class VehicleView(TeamView):
-    can_edit = True
-    form_columns = ["model", "color"]
-    form_args = {
-        field: {"validators": [DataRequired(), Length(max=100)], "filters": [str.strip]}
-        for field in form_columns
-    }
+class WritableView(TeamView):
+    can_create = can_edit = can_delete = True
+    private: set[str]
+
+    async def scaffold_form(self, rules: Sequence[str] | None = None) -> type[Form]:
+        creating = rules is self._form_create_rules
+        columns = [self.model.__table__.c[key] for key in rules or ()]
+        return await build_form(self.model, self.session_maker, columns, self.private, creating)
+
+    async def get_form_data_for_edit(self, obj: object) -> dict:
+        return {
+            WTFORMS_ATTRS.get(key, key): getattr(obj, key)
+            for key in self.form_edit_rules
+            if key not in self.private
+        }
+
+    async def prepare_values(self, data: dict, creating: bool) -> dict:
+        allowed = self.form_create_rules if creating else self.form_edit_rules
+        values = {key: data[key] for key in allowed if key in data}
+        if not creating:
+            for name in self.private:
+                if values.get(name) in (None, ""):
+                    values.pop(name, None)
+        if self.model.__table__.name == "users" and data.get("password"):
+            password = data["password"]
+            if not password.strip():
+                raise ModelValidationError(password="Enter a non-blank password.")
+            values["password_hash"] = await run_in_threadpool(PasswordHasher().hash, password)
+        return values
+
+    async def insert_model(self, request: Request, data: dict) -> object:
+        values = await self.prepare_values(data, creating=True)
+        try:
+            row = await super().insert_model(request, values)
+        except SQLAlchemyError as exc:
+            raise ModelValidationError(write_error(exc)) from None
+        self.log_change(request, "created", get_object_identifier(row))
+        return row
 
     async def update_model(self, request: Request, pk: str, data: dict) -> object:
-        if set(data) != {"model", "color"}:
-            raise HTTPException(400, "Unexpected vehicle fields")
-        vehicle = await super().update_model(request, pk, data)
-        logger.info("Team account %r updated vehicle %s", request.session["user_id"], vehicle.id)
-        return vehicle
+        values = await self.prepare_values(data, creating=False)
+        try:
+            row = await super().update_model(request, pk, values)
+        except SQLAlchemyError as exc:
+            raise ModelValidationError(write_error(exc)) from None
+        self.log_change(request, "updated", pk)
+        return row
+
+    def log_change(self, request: Request, action: str, identifier: object) -> None:
+        logger.info(
+            "Team account %r %s %s %r",
+            request.session["user_id"],
+            action,
+            self.identity,
+            identifier,
+        )
+
+
+def write_error(exc: SQLAlchemyError) -> str:
+    # SQLAdmin otherwise puts driver exceptions, including SQL parameters, in the response.
+    code = getattr(getattr(exc, "orig", None), "sqlstate", None)
+    return {
+        "23001": "This record is still in use. Remove its links before deleting it.",
+        "23505": "A record with the same unique value already exists.",
+        "23503": "Check the linked records. A referenced record is missing or still in use.",
+        "23514": "These values violate a database constraint. Check related fields and status.",
+        "23502": "Please complete all required fields.",
+    }.get(code, "Could not save the change. Check the values and try again.")
 
 
 def make_view(models: registry, table: Table) -> type[TeamView]:
-    hidden = CREDENTIALS.union(PRIVATE_COLUMNS.get(table.name, ()))
+    protected = PRIVATE_COLUMNS.get(table.name, set())
+    hidden = CREDENTIALS.union(protected)
     columns = [c for c in table.c if c.name.lower() not in hidden]
     keys = [c.key for c in columns]
     pk = list(table.primary_key.columns.keys())
@@ -104,7 +167,16 @@ def make_view(models: registry, table: Table) -> type[TeamView]:
     name = NAMES.get(table.name, table.name)
     entity = type(name, (), {})
     if has_key:
-        models.map_imperatively(entity, table, include_properties=keys)
+        # Keep protected data out of SELECTs, including when opening an edit form.
+        write_only = protected.intersection(table.c.keys())
+        if table.name == "users" and "password_hash" in table.c:
+            write_only.add("password_hash")
+        models.map_imperatively(
+            entity,
+            table,
+            include_properties=[*keys, *write_only],
+            properties={key: deferred(table.c[key], raiseload=True) for key in write_only},
+        )
     else:
         # Keep duplicate rows distinct without putting unstable or sensitive keys in URLs.
         row_key = "admin_row_number"
@@ -114,8 +186,8 @@ def make_view(models: registry, table: Table) -> type[TeamView]:
         rows = select(*columns, row_id).select_from(table).subquery()
         models.map_imperatively(entity, rows, primary_key=[rows.c[row_key]])
 
-    editable = table.name == "vehicles" and pk == ["id"] and {"model", "color"}.issubset(keys)
-    base = VehicleView if editable else TeamView
+    inputs = editable_columns(table, CREDENTIALS) if has_key else []
+    base = WritableView if has_key else TeamView
     fields = [getattr(entity, key) for key in keys]
 
     class TableView(base, model=entity):
@@ -123,6 +195,10 @@ def make_view(models: registry, table: Table) -> type[TeamView]:
             "AI Requests" if table.name == "ai_requests" else table.name.replace("_", " ").title()
         )
         can_view_details = has_key
+        private = protected
+        form_create_rules = [c.key for c in inputs]
+        form_edit_rules = [c.key for c in inputs if not c.primary_key]
+        can_edit = bool(form_edit_rules)
         column_list = fields
         column_sortable_list = [f for f in fields if not isinstance(f.type, JSON)]
         column_searchable_list = [
