@@ -1,4 +1,4 @@
-.PHONY: setup install db migrate api web test test-api test-web check format
+.PHONY: setup install db migrate seed reset-demo api web test test-api test-web check format
 
 setup: install db migrate
 
@@ -11,6 +11,12 @@ db:
 
 migrate:
 	cd backend && uv run --locked alembic upgrade head
+
+seed:
+	cd backend && uv run --locked python -m app.seed
+
+reset-demo:
+	cd backend && uv run --locked python -m app.seed --reset
 
 api:
 	cd backend && uv run --locked uvicorn app.main:app --reload

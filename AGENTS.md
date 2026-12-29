@@ -6,6 +6,14 @@ developer the HTTP method, path, allowed role and one failure to test first.
 Use docs/peyda.dbml and the existing migration for the data model. Tell the owner
 if their ticket conflicts with an agreed contract before changing that contract.
 
+## Project references
+
+In each session, consult the relevant sources as needed for the current ticket:
+
+- [Project brief](docs/project-1-description.pdf) for requirements and user flows.
+- [Database ERD](docs/Peyda-ERD.zip) for diagrams of tables and relationships.
+- [Task plan](docs/Tasks.pdf) for owners, priorities, dependencies and acceptance criteria.
+
 ## One ticket at a time
 
 - Start from an up-to-date main on feat/<ticket>-<slug>, fix/... or chore/...

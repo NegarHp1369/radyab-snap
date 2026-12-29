@@ -8,7 +8,7 @@ from sqlalchemy.engine import URL, make_url
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
-    database_url: str = "postgresql://radyab:radyab@127.0.0.1:5432/radyab"
+    database_url: str = "postgresql://radyab:radyab@127.0.0.1:5433/radyab"
     preview_only: bool = False
     llm_mode: Literal["mock", "live"] = "mock"
     admin_origin: str = ""
