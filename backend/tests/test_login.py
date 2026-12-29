@@ -1,0 +1,101 @@
+from collections.abc import AsyncIterator
+from secrets import token_urlsafe
+from time import time
+from uuid import uuid4
+
+import jwt
+import pytest
+from argon2 import PasswordHasher
+from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
+from sqlalchemy import delete
+
+from app.main import create_app
+from app.models import User
+from app.settings import Settings
+
+LOGIN = "/api/v1/auth/login"
+type LoginClient = tuple[AsyncClient, User, str, Settings]
+
+
+@pytest.fixture
+async def login_client(
+    database_url: str, request: pytest.FixtureRequest
+) -> AsyncIterator[LoginClient]:
+    settings = Settings(
+        _env_file=None, database_url=database_url, preview_only=False, jwt_secret=token_urlsafe(32)
+    )
+    app = create_app(settings)
+    password = token_urlsafe()
+    role, active = getattr(request, "param", ("passenger", True))
+    user = User(
+        username=uuid4().hex,
+        display_name="سارا",
+        role=role,
+        is_active=active,
+        password_hash=PasswordHasher().hash(password),
+    )
+    async with app.router.lifespan_context(app):
+        async with app.state.sessions.begin() as db:
+            db.add(user)
+        try:
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                yield client, user, password, settings
+        finally:
+            async with app.state.sessions.begin() as db:
+                await db.execute(delete(User).where(User.id == user.id))
+
+
+async def test_wrong_password(login_client: LoginClient) -> None:
+    client, user, _, _ = login_client
+    response = await client.post(
+        LOGIN, json={"username": user.username, "password": token_urlsafe()}
+    )
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid credentials"}
+
+
+@pytest.mark.parametrize("login_client", [("passenger", False)], indirect=True)
+async def test_disabled_and_unknown_accounts(login_client: LoginClient) -> None:
+    client, user, password, _ = login_client
+    for username in (user.username, uuid4().hex):
+        response = await client.post(LOGIN, json={"username": username, "password": password})
+        assert response.status_code == 401
+        assert response.json() == {"detail": "Invalid credentials"}
+
+
+@pytest.mark.parametrize("login_client", [("passenger", True), ("operator", True)], indirect=True)
+async def test_login_returns_signed_identity(login_client: LoginClient) -> None:
+    client, user, password, settings = login_client
+    before = int(time())
+    response = await client.post(LOGIN, json={"username": user.username, "password": password})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    data = response.json()
+    token = data.pop("access_token")
+    assert data == {
+        "user": {"id": user.id, "role": user.role, "display_name": user.display_name},
+        "token_type": "bearer",
+        "expires_in": 1800,
+    }
+    claims = jwt.decode(token, settings.jwt_secret.get_secret_value(), algorithms=["HS256"])
+    assert set(claims) == {"sub", "role", "iat", "exp", "jti"}
+    assert claims["sub"] == str(user.id)
+    assert claims["role"] == user.role
+    assert before <= claims["iat"] <= int(time())
+    assert claims["exp"] - claims["iat"] == data["expires_in"]
+
+
+async def test_invalid_input_never_echoes_password(login_client: LoginClient) -> None:
+    client, _, password, _ = login_client
+    response = await client.post(LOGIN, json={"password": password})
+    assert response.status_code == 422
+    assert password not in response.text
+
+
+def test_signing_key_configuration() -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, jwt_secret="short")
+    assert len(Settings(_env_file=None, jwt_secret="").jwt_secret.get_secret_value()) >= 32

@@ -1,6 +1,7 @@
+from secrets import token_urlsafe
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
@@ -10,9 +11,20 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql://radyab:radyab@127.0.0.1:5432/radyab"
     preview_only: bool = False
+    jwt_secret: SecretStr = Field(default_factory=lambda: SecretStr(token_urlsafe(32)))
     llm_mode: Literal["mock", "live"] = "mock"
     admin_origin: str = ""
     admin_accounts: dict[str, SecretStr] = Field(default_factory=dict)
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def validate_signing_key(cls, value: SecretStr) -> SecretStr:
+        secret = value.get_secret_value()
+        if not secret:
+            return SecretStr(token_urlsafe(32))
+        if len(secret.strip().encode()) < 32:
+            raise ValueError("JWT_SECRET must contain at least 32 bytes")
+        return value
 
 
 def async_url(value: str) -> URL:
