@@ -3,21 +3,17 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, HTTPException
-from fastapi.exception_handlers import request_validation_exception_handler
-from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from starlette.requests import Request
-from starlette.responses import JSONResponse
 
-from app.accounts.router import login
 from app.accounts.router import router as accounts_router
 from app.admin import mount_admin
 from app.assistant.router import router as assistant_router
 from app.chat.router import router as chat_router
+from app.errors import register_error_handlers
 from app.items.router import router as items_router
 from app.operations.router import router as operations_router
 from app.reservations.router import router as reservations_router
@@ -55,13 +51,7 @@ def create_app(settings: Settings | None = None, web: Path = WEB) -> FastAPI:
         openapi_url=None if config.preview_only else "/openapi.json",
     )
     app.state.settings = config
-
-    @app.exception_handler(RequestValidationError)
-    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        # Missing fields can make FastAPI include the entire submitted password in "input".
-        if request.scope.get("endpoint") is login:
-            return JSONResponse({"detail": "Invalid login input"}, status_code=422)
-        return await request_validation_exception_handler(request, exc)
+    register_error_handlers(app)
 
     api = APIRouter(prefix=API_PREFIX)
 

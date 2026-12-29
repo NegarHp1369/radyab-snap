@@ -1,21 +1,24 @@
 from fastapi import APIRouter, Request, Response
 
 from app.db import SessionDep
+from app.errors import private_validation
 from app.pending import Pending
 
 from .schemas import LoginError, LoginInput, LoginResult
 from .service import authenticate
 
 router = APIRouter(tags=["Accounts & trips"])
+INVALID_LOGIN_INPUT = "Invalid login input"
 
 
 @router.post(
     "/auth/login",
     responses={
         401: {"model": LoginError, "description": "Invalid credentials"},
-        422: {"model": LoginError, "description": "Invalid login input"},
+        422: {"model": LoginError, "description": INVALID_LOGIN_INPUT},
     },
 )
+@private_validation(INVALID_LOGIN_INPUT)
 async def login(
     credentials: LoginInput,
     request: Request,
