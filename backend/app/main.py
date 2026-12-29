@@ -13,6 +13,7 @@ from app.accounts.router import router as accounts_router
 from app.admin import mount_admin
 from app.assistant.router import router as assistant_router
 from app.chat.router import router as chat_router
+from app.errors import register_error_handlers
 from app.items.router import router as items_router
 from app.operations.router import router as operations_router
 from app.reservations.router import router as reservations_router
@@ -50,6 +51,8 @@ def create_app(settings: Settings | None = None, web: Path = WEB) -> FastAPI:
         openapi_url=None if config.preview_only else "/openapi.json",
     )
     app.state.settings = config
+    register_error_handlers(app)
+
     api = APIRouter(prefix=API_PREFIX)
 
     @api.get("/health")
