@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 type Role = Literal["passenger", "operator"]
 
@@ -27,3 +27,17 @@ class LoginResult(BaseModel):
     token_type: Literal["bearer"] = "bearer"
     expires_in: int
     user: Identity
+
+
+class TripVehicle(BaseModel):
+    plate: str
+    model: str
+    color: str
+
+
+class TripResult(BaseModel):
+    id: int
+    origin: str
+    destination: str
+    ended_at: AwareDatetime
+    vehicle: TripVehicle

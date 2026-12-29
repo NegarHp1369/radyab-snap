@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_urlsafe
 from time import time
@@ -14,10 +15,11 @@ from sqlalchemy import delete, update
 from app.accounts.dependencies import OperatorDep, PassengerDep
 from app.db import SessionDep
 from app.main import create_app
-from app.models import User
+from app.models import Trip, User, Vehicle
 from app.settings import Settings
 
 ME = "/api/v1/me"
+TRIPS = "/api/v1/trips"
 
 
 @pytest.fixture
@@ -80,6 +82,76 @@ async def test_me_requires_bearer_token(client: AsyncClient, header: str | None)
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == "Bearer"
     assert response.json() == {"detail": "Invalid authentication credentials"}
+
+
+async def test_only_own_trips_even_in_shared_car(
+    app: FastAPI, client: AsyncClient, account: User
+) -> None:
+    other = User(
+        username=uuid4().hex,
+        display_name="مسافر دوم",
+        role="passenger",
+        password_hash=account.password_hash,
+    )
+    car = Vehicle(plate=uuid4().hex, model="پژو ۲۰۶", color="سفید")
+    async with app.state.sessions.begin() as db:
+        db.add_all([other, car])
+        await db.flush()
+        own = Trip(
+            passenger_id=account.id,
+            vehicle_id=car.id,
+            origin="آزادی",
+            destination="ونک",
+            ended_at=datetime(2026, 1, 10, 10, tzinfo=UTC),
+        )
+        hidden = Trip(
+            passenger_id=other.id,
+            vehicle_id=car.id,
+            origin="ونک",
+            destination="تجریش",
+            ended_at=datetime(2026, 1, 10, 11, tzinfo=UTC),
+        )
+        older = Trip(
+            passenger_id=account.id,
+            vehicle_id=car.id,
+            origin="ونک",
+            destination="آزادی",
+            ended_at=datetime(2026, 1, 9, 9, tzinfo=UTC),
+        )
+        db.add_all([own, hidden, older])
+    try:
+        response = await client.get(TRIPS, params={"passenger_id": other.id})
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        trips = response.json()
+        assert [trip["id"] for trip in trips] == [own.id, older.id]
+        assert trips[0] == {
+            "id": own.id,
+            "origin": "آزادی",
+            "destination": "ونک",
+            "ended_at": "2026-01-10T10:00:00Z",
+            "vehicle": {"plate": car.plate, "model": "پژو ۲۰۶", "color": "سفید"},
+        }
+    finally:
+        async with app.state.sessions.begin() as db:
+            await db.execute(delete(Trip).where(Trip.vehicle_id == car.id))
+            await db.execute(delete(Vehicle).where(Vehicle.id == car.id))
+            await db.execute(delete(User).where(User.id == other.id))
+
+
+async def test_anonymous_cannot_list_trips(client: AsyncClient) -> None:
+    assert (await client.get(TRIPS)).status_code == 401
+
+
+@pytest.mark.parametrize("account", ["operator"], indirect=True)
+async def test_operator_cannot_list_trips(client: AsyncClient, account: User) -> None:
+    assert (await client.get(TRIPS)).status_code == 403
+
+
+async def test_passenger_without_trips(client: AsyncClient, account: User) -> None:
+    response = await client.get(TRIPS)
+    assert response.status_code == 200
+    assert response.json() == []
 
 
 @pytest.mark.parametrize("account", ["passenger", "operator"], indirect=True)

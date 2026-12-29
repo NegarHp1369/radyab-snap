@@ -10,10 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app.models import User
+from app.models import Trip, User, Vehicle
 from app.settings import Settings
 
-from .schemas import Identity, LoginInput, LoginResult, Role
+from .schemas import Identity, LoginInput, LoginResult, Role, TripResult, TripVehicle
 
 TOKEN_SECONDS = 1800
 TOKEN_ALGORITHM = "HS256"
@@ -103,3 +103,32 @@ def require_role(user: Identity, role: Role) -> Identity:
     if user.role != role:
         raise HTTPException(403, "Forbidden")
     return user
+
+
+async def passenger_trips(db: AsyncSession, passenger: Identity) -> list[TripResult]:
+    statement = (
+        select(
+            Trip.id,
+            Trip.origin,
+            Trip.destination,
+            Trip.ended_at,
+            Vehicle.plate,
+            Vehicle.model,
+            Vehicle.color,
+        )
+        .join(Vehicle, Vehicle.id == Trip.vehicle_id)
+        .where(Trip.passenger_id == passenger.id)
+        .order_by(Trip.ended_at.desc(), Trip.id.desc())
+    )
+    async with db.begin():
+        rows = (await db.execute(statement)).all()
+    return [
+        TripResult(
+            id=row.id,
+            origin=row.origin,
+            destination=row.destination,
+            ended_at=row.ended_at,
+            vehicle=TripVehicle(plate=row.plate, model=row.model, color=row.color),
+        )
+        for row in rows
+    ]
