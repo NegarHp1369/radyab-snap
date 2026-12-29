@@ -11,8 +11,9 @@ if their ticket conflicts with an agreed contract before changing that contract.
 In each session, consult the relevant sources as needed for the current ticket:
 
 - [Project brief](docs/project-1-description.pdf) for requirements and user flows.
-- [Database ERD](docs/Peyda-ERD.zip) for diagrams of tables and relationships.
+- [Database schema (DBML)](docs/peyda.dbml) for tables and relationships (use `docs/Peyda-ERD.zip` if supplied locally; `*.zip` is gitignored).
 - [Task plan](docs/Tasks.pdf) for owners, priorities, dependencies and acceptance criteria.
+- [Admin guide](docs/admin.md) and [Deploy guide](docs/deploy.md) when working on admin or deployment tickets.
 
 ## One ticket at a time
 
@@ -33,7 +34,10 @@ In each session, consult the relevant sources as needed for the current ticket:
 ## FastAPI patterns
 
 - Consult the FastAPI skill from the installed backend environment when working
-  on API code. Match features to the FastAPI version locked in backend/uv.lock.
+  on API code (`backend/.venv/lib/python3.12/site-packages/fastapi/.agents/skills/fastapi/SKILL.md`
+  on macOS/Linux, or `backend/.venv/Lib/site-packages/fastapi/.agents/skills/fastapi/SKILL.md`
+  on Windows, since the tracked `backend/.agents/skills/fastapi` symlink uses the Windows path).
+  Match features to the FastAPI version locked in backend/uv.lock.
 - Keep `app.main:app` and `create_app()` for configuration, preview and test
   isolation. Register shared exception handlers through
   [app/errors.py](backend/app/errors.py). Keep feature-specific decisions in
