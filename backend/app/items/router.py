@@ -1,18 +1,53 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
+from app.accounts.dependencies import OperatorDep
+from app.db import SessionDep
+from app.errors import private_validation
 from app.pending import Pending
 
+from .schemas import DriverReportCreate, DriverReportResult, ItemError, VehicleResult
+from .service import create_driver_report as record_driver_report
+from .service import list_vehicles as fetch_vehicles
+
 router = APIRouter(tags=["Found items"])
+INVALID_DRIVER_REPORT_INPUT = "Invalid driver report input"
 
 
-@router.get("/vehicles", status_code=501)
-async def list_vehicles() -> Pending:
-    return Pending()
+@router.get(
+    "/vehicles",
+    responses={
+        401: {"model": ItemError, "description": "Invalid session"},
+        403: {"model": ItemError, "description": "Operators only"},
+    },
+)
+async def list_vehicles(
+    operator: OperatorDep, db: SessionDep, response: Response
+) -> list[VehicleResult]:
+    del operator
+    response.headers["Cache-Control"] = "no-store"
+    return await fetch_vehicles(db)
 
 
-@router.post("/driver-reports", status_code=501)
-async def create_driver_report() -> Pending:
-    return Pending()
+@router.post(
+    "/driver-reports",
+    status_code=201,
+    responses={
+        401: {"model": ItemError, "description": "Invalid session"},
+        403: {"model": ItemError, "description": "Operators only"},
+        404: {"model": ItemError, "description": "Vehicle not found"},
+        409: {"model": ItemError, "description": "Tracking code conflict"},
+        422: {"model": ItemError, "description": INVALID_DRIVER_REPORT_INPUT},
+    },
+)
+@private_validation(INVALID_DRIVER_REPORT_INPUT)
+async def create_driver_report(
+    payload: DriverReportCreate,
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+) -> DriverReportResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await record_driver_report(db, operator, payload)
 
 
 @router.patch("/driver-reports/{id}", status_code=501)
