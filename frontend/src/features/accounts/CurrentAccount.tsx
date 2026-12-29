@@ -1,16 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
+import { DraftContext, type DraftStore } from "./drafts";
 import type { Session } from "./Login";
 import { TripList } from "./TripList";
 
 type Props = {
+  drafts: DraftStore;
+  children?: ReactNode;
   session: Session;
   sessionSignal: AbortSignal;
   onReauthenticate: () => void;
 };
 
 export function CurrentAccount({
+  drafts,
+  children,
   session,
   sessionSignal,
   onReauthenticate,
@@ -69,6 +75,16 @@ export function CurrentAccount({
           onReauthenticate={onReauthenticate}
         />
       )}
+      <DraftContext.Provider
+        value={{
+          store: drafts,
+          user: identity.data,
+          signal: sessionSignal,
+          reauthenticate: onReauthenticate,
+        }}
+      >
+        {children}
+      </DraftContext.Provider>
     </div>
   );
 }

@@ -1,13 +1,16 @@
+import type { PropsWithChildren } from "react";
 import { CurrentAccount } from "./features/accounts/CurrentAccount";
 import { Login } from "./features/accounts/Login";
 import { useAccountSession } from "./features/accounts/useAccountSession";
 
-export function App() {
+export function App({ children }: PropsWithChildren) {
   const {
+    drafts,
     session,
     sessionSignal,
     signIn,
-    clearSession,
+    reauthenticate,
+    needsLogin,
     signOut,
     pending,
     unconfirmed,
@@ -56,10 +59,13 @@ export function App() {
           ) : session && sessionSignal ? (
             <>
               <CurrentAccount
+                drafts={drafts}
                 session={session}
                 sessionSignal={sessionSignal}
-                onReauthenticate={clearSession}
-              />
+                onReauthenticate={reauthenticate}
+              >
+                {children}
+              </CurrentAccount>
               <button
                 type="button"
                 onClick={signOut}
@@ -70,6 +76,15 @@ export function App() {
             </>
           ) : (
             <>
+              {needsLogin && (
+                <p
+                  role="status"
+                  className="mb-5 rounded-xl bg-emerald-50 p-3 text-sm leading-7"
+                >
+                  نشست شما پایان یافت. برای ادامه با همان حساب وارد شوید و این
+                  صفحه را باز نگه دارید.
+                </p>
+              )}
               {unconfirmed && (
                 <p
                   role="alert"
