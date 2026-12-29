@@ -1,16 +1,18 @@
+from datetime import UTC, datetime
 from secrets import token_urlsafe
 from time import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, exists, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app.models import Trip, User, Vehicle
+from app.models import RevokedSession, Trip, User, Vehicle
 from app.settings import Settings
 
 from .schemas import Identity, LoginInput, LoginResult, Role, TripResult, TripVehicle
@@ -69,7 +71,9 @@ def invalid_credentials() -> HTTPException:
     )
 
 
-async def resolve_identity(db: AsyncSession, settings: Settings, token: str | None) -> Identity:
+async def _active_session(
+    db: AsyncSession, settings: Settings, token: str | None
+) -> tuple[Identity, UUID, datetime]:
     if not token:
         raise invalid_credentials()
     try:
@@ -80,23 +84,42 @@ async def resolve_identity(db: AsyncSession, settings: Settings, token: str | No
             options={"require": ["sub", "role", "iat", "exp", "jti"]},
         )
         user_id = int(claims["sub"])
-    except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError):
+        jti = UUID(str(claims["jti"]))
+        expires_at = datetime.fromtimestamp(claims["exp"], UTC)
+    except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError, OSError):
         raise invalid_credentials() from None
     if not 0 < user_id < 2**63 or str(user_id) != claims["sub"]:
         raise invalid_credentials()
 
-    # Finish the identity lookup before the consuming service starts its transaction.
-    async with db.begin():
-        row = (
-            await db.execute(
-                select(User.id, User.display_name, User.role).where(
-                    User.id == user_id, User.is_active.is_(True)
-                )
+    row = (
+        await db.execute(
+            select(User.id, User.display_name, User.role).where(
+                User.id == user_id,
+                User.is_active.is_(True),
+                ~exists().where(RevokedSession.jti == jti),
             )
-        ).one_or_none()
+        )
+    ).one_or_none()
     if row is None or row.role != claims["role"]:
         raise invalid_credentials()
-    return Identity(id=row.id, display_name=row.display_name, role=row.role)
+    return Identity(id=row.id, display_name=row.display_name, role=row.role), jti, expires_at
+
+
+async def resolve_identity(db: AsyncSession, settings: Settings, token: str | None) -> Identity:
+    async with db.begin():
+        user, _, _ = await _active_session(db, settings, token)
+    return user
+
+
+async def revoke_session(db: AsyncSession, settings: Settings, token: str | None) -> None:
+    async with db.begin():
+        _, jti, expires_at = await _active_session(db, settings, token)
+        await db.execute(
+            delete(RevokedSession).where(RevokedSession.expires_at <= datetime.now(UTC))
+        )
+        await db.execute(
+            insert(RevokedSession).values(jti=jti, expires_at=expires_at).on_conflict_do_nothing()
+        )
 
 
 def require_role(user: Identity, role: Role) -> Identity:

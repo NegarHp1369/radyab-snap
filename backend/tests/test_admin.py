@@ -179,6 +179,7 @@ async def test_lists_and_direct_write_routes_are_guarded(panel, credentials):
         path = f"/admin/{view}"
         listing = await client.get(path + "/list")
         assert listing.status_code == 200, view
+        assert "revoked_sessions" not in listing.text
         assert (await client.get(path + "/export/csv")).status_code == 403
         assert path + "/create" in listing.text
         assert (await client.post(path + "/create", data={"save": "Save"})).status_code == 403

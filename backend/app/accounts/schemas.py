@@ -29,6 +29,10 @@ class LoginResult(BaseModel):
     user: Identity
 
 
+class LogoutResult(BaseModel):
+    status: Literal["ok"] = "ok"
+
+
 class TripVehicle(BaseModel):
     plate: str
     model: str

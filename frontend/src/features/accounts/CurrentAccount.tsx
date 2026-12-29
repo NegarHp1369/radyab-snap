@@ -1,20 +1,32 @@
 import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
+import { DraftContext, type DraftStore } from "./drafts";
 import type { Session } from "./Login";
+import { TripList } from "./TripList";
 
 type Props = {
+  drafts: DraftStore;
+  children?: ReactNode;
   session: Session;
+  sessionSignal: AbortSignal;
   onReauthenticate: () => void;
 };
 
-export function CurrentAccount({ session, onReauthenticate }: Props) {
+export function CurrentAccount({
+  drafts,
+  children,
+  session,
+  sessionSignal,
+  onReauthenticate,
+}: Props) {
   const identity = useQuery({
     queryKey: [session.user.id, apiPaths.me],
     queryFn: ({ signal }) =>
       apiJson<Session["user"]>(apiPaths.me, {
         token: session.access_token,
-        signal,
+        signal: AbortSignal.any([signal, sessionSignal]),
       }),
     gcTime: 0,
     networkMode: "always",
@@ -47,13 +59,32 @@ export function CurrentAccount({ session, onReauthenticate }: Props) {
     );
   }
   return (
-    <div role="status">
+    <div>
       <h1 className="text-2xl font-bold">
         {identity.data.display_name}، خوش آمدید
       </h1>
       <p className="mt-3 text-emerald-800">
         {identity.data.role === "operator" ? "کارشناس پشتیبانی" : "مسافر"}
       </p>
+      {identity.data.role === "passenger" && (
+        <TripList
+          key={identity.data.id}
+          accountId={identity.data.id}
+          token={session.access_token}
+          sessionSignal={sessionSignal}
+          onReauthenticate={onReauthenticate}
+        />
+      )}
+      <DraftContext.Provider
+        value={{
+          store: drafts,
+          user: identity.data,
+          signal: sessionSignal,
+          reauthenticate: onReauthenticate,
+        }}
+      >
+        {children}
+      </DraftContext.Provider>
     </div>
   );
 }

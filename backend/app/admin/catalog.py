@@ -21,7 +21,8 @@ SCHEMA = text("""
     LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
     LEFT JOIN pg_constraint pk ON pk.conrelid = c.oid AND pk.contype = 'p'
     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
-      AND c.relname <> 'alembic_version' AND has_table_privilege(c.oid, 'SELECT')
+      AND c.relname NOT IN ('alembic_version', 'revoked_sessions')
+      AND has_table_privilege(c.oid, 'SELECT')
     ORDER BY c.relname, a.attnum
 """)
 
