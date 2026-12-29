@@ -18,6 +18,16 @@ LOGIN = "/api/v1/auth/login"
 type LoginClient = tuple[AsyncClient, User, str, Settings]
 
 
+def test_login_documents_error_bodies() -> None:
+    schema = create_app(Settings(_env_file=None, preview_only=False)).openapi()
+    responses = schema["paths"][LOGIN]["post"]["responses"]
+    for status in ("401", "422"):
+        body = responses[status]["content"]["application/json"]["schema"]
+        model = schema["components"]["schemas"][body["$ref"].split("/")[-1]]
+        assert model["required"] == ["detail"]
+        assert model["properties"]["detail"]["type"] == "string"
+
+
 @pytest.fixture
 async def login_client(
     database_url: str, request: pytest.FixtureRequest
@@ -92,7 +102,7 @@ async def test_invalid_input_never_echoes_password(login_client: LoginClient) ->
     client, _, password, _ = login_client
     response = await client.post(LOGIN, json={"password": password})
     assert response.status_code == 422
-    assert password not in response.text
+    assert response.json() == {"detail": "Invalid login input"}
 
 
 def test_signing_key_configuration() -> None:

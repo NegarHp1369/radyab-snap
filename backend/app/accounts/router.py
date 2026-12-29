@@ -1,12 +1,9 @@
-from typing import Annotated
+from fastapi import APIRouter, Request, Response
 
-from fastapi import APIRouter, Depends, Request, Response
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.db import get_session
+from app.db import SessionDep
 from app.pending import Pending
 
-from .schemas import LoginInput, LoginResult
+from .schemas import LoginError, LoginInput, LoginResult
 from .service import authenticate
 
 router = APIRouter(tags=["Accounts & trips"])
@@ -15,15 +12,15 @@ router = APIRouter(tags=["Accounts & trips"])
 @router.post(
     "/auth/login",
     responses={
-        401: {"description": "Invalid credentials"},
-        422: {"description": "Invalid login input"},
+        401: {"model": LoginError, "description": "Invalid credentials"},
+        422: {"model": LoginError, "description": "Invalid login input"},
     },
 )
 async def login(
     credentials: LoginInput,
     request: Request,
     response: Response,
-    db: Annotated[AsyncSession, Depends(get_session)],
+    db: SessionDep,
 ) -> LoginResult:
     response.headers["Cache-Control"] = "no-store"
     return await authenticate(db, request.app.state.settings, credentials)

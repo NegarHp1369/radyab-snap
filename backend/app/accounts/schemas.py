@@ -10,6 +10,10 @@ class LoginInput(BaseModel):
     password: SecretStr = Field(min_length=1)
 
 
+class LoginError(BaseModel):
+    detail: str
+
+
 class Identity(BaseModel):
     id: int
     display_name: str
