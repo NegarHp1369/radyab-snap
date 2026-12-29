@@ -7,7 +7,7 @@ export const apiPaths = {
   ready: `${apiBase}/ready`,
   login: `${apiBase}/auth/login`,
   logout: `${apiBase}/auth/logout`,
-  me: `${apiBase}/me`,
+  me: `${apiBase}/me`, // The bearer token identifies the account. No user ID in the URL.
   trips: `${apiBase}/trips`,
 
   cases: `${apiBase}/cases`,

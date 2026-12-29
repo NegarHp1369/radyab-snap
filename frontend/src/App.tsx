@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { CurrentAccount } from "./features/accounts/CurrentAccount";
 import { Login, type Session } from "./features/accounts/Login";
 
 export function App() {
@@ -51,16 +52,10 @@ export function App() {
         </header>
         <div className="p-7 sm:p-9">
           {session ? (
-            <div role="status">
-              <h1 className="text-2xl font-bold">
-                {session.user.display_name}، خوش آمدید
-              </h1>
-              <p className="mt-3 text-emerald-800">
-                {session.user.role === "operator"
-                  ? "کارشناس پشتیبانی"
-                  : "مسافر"}
-              </p>
-            </div>
+            <CurrentAccount
+              session={session}
+              onReauthenticate={() => setSession(null)}
+            />
           ) : (
             <Login onLogin={setSession} />
           )}
