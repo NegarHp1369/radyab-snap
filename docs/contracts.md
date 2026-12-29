@@ -95,6 +95,34 @@
 
 برای بازتولید با دیتابیس تست محلی، از پوشهٔ `backend` دستور `uv run --locked python check.py tests/test_access.py` را اجرا کنید. مسیرهای آزمایش نقش فقط روی برنامهٔ موقت تست ثبت می‌شوند.
 
+## خروج از نشست جاری
+
+مسافر یا کارشناس فعال با `POST /api/v1/auth/logout` و سرآیند `Authorization: Bearer <jwt>` از همان نشست خارج می‌شود. درخواست بدنه ندارد. پاسخ موفق `200` با `{"status":"ok"}` و `Cache-Control: no-store` است. توکن غایب، نامعتبر، منقضی یا قبلاً باطل‌شده همان خطای `401` بخش هویت را می‌گیرد.
+
+بررسی هویت و ثبت شناسهٔ یکتای نشست در یک تراکنش انجام می‌شوند. بعد از ثبت، درخواست بعدی با همان توکن رد می‌شود. نشست دیگر همان حساب معتبر می‌ماند. بک‌اند توکن خام را ذخیره نمی‌کند. هنگام خروج موفق، شناسه‌های منقضی را از جدول داخلی `revoked_sessions` حذف می‌کند.
+
+رابط هنگام خروج نشست و داده‌های قابل‌مشاهده را پاک می‌کند، درخواست‌های قبلی را لغو می‌کند و کش React Query را خالی می‌کند. اگر سرور در دسترس نباشد، خروج محلی انجام می‌شود و کاربر از تأیید نشدن ابطال سرور مطلع می‌شود. برای استریم‌ها سیگنال نشست را از [useAccountSession](../frontend/src/features/accounts/useAccountSession.ts) بگیرید و در `fetch` از `AbortSignal.any([sessionSignal, controller.signal])` استفاده کنید تا خروج و تغییر پرونده هر دو خواندن استریم را متوقف کنند.
+
+## سفرهای مسافر
+
+تسک ۹، `GET /api/v1/trips`، فقط برای مسافر فعال با سرآیند `Authorization: Bearer <jwt>` است. این درخواست بدنه یا فیلتر ندارد. سرور سفرها را با شناسهٔ حساب احراز‌شده محدود می‌کند. ارسال `passenger_id` در نشانی اثری بر نتیجه ندارد، حتی اگر دو مسافر از یک خودرو استفاده کرده باشند.
+
+پاسخ `200` با `Cache-Control: no-store` آرایه‌ای از سفرها به ترتیب نزولی زمان پایان و سپس شناسهٔ سفر است. زمان‌ها با منطقهٔ زمانی ارسال می‌شوند. نمونهٔ فرضی برای یک سفر
+
+```json
+[
+  {
+    "id": 42,
+    "origin": "آزادی",
+    "destination": "ونک",
+    "ended_at": "2026-01-10T10:00:00Z",
+    "vehicle": {"model": "پژو ۲۰۶", "color": "سفید", "plate": "DEMO-01"}
+  }
+]
+```
+
+مسافر بدون سفر `[]` می‌گیرد. هویت نامعتبر `401` و حساب کارشناس `403` با همان بدنه‌های بخش هویت دریافت می‌کنند. در تسک ۱۰، مقدار گزینهٔ انتخاب‌شدهٔ `trip_id` در [فهرست سفرها](../frontend/src/features/accounts/TripList.tsx) همان `id` سفر است. سرویس ایجاد پرونده باید مالکیت سفر را مجدداً در تراکنش ثبت گزارش بررسی کند.
+
 ## داده و خطا
 
 کلیدهای JSON با `snake_case` و زمان‌ها با منطقهٔ زمانی و قالب استاندارد ایزو ۸۶۰۱ هستند. برای زمان نمایش از منطقهٔ زمانی کاربر استفاده کنید. در رابط به‌جای شناسهٔ داخلی، کد پیگیری نمایش دهید.
@@ -105,22 +133,7 @@
 
 در [ورودی برنامه](../frontend/src/main.tsx) و پیش‌نمایش، `ApiProvider` آماده است. در پوشهٔ فیچر از [آدرس‌ها](../frontend/src/api/paths.ts) و [تابع درخواست JSON](../frontend/src/api/client.ts) استفاده کنید. در [صفحهٔ وضعیت](../frontend/src/StatusPage.tsx) نمونهٔ قابل‌اجرای یک درخواست عمومی را می‌بینید.
 
-برای مثال، پس از آماده شدن احراز هویت، خواندن سفرها در `frontend/src/features/accounts/useTrips.ts` می‌تواند به این شکل باشد. نوع `Trip` را طبق نمونهٔ پاسخ تأییدشدهٔ تسک ۹ تعریف کنید.
-
-```tsx
-import { useQuery } from "@tanstack/react-query";
-import { apiJson } from "../../api/client";
-import { apiPaths } from "../../api/paths";
-import type { Trip } from "./types";
-
-export function useTrips(accountId: number, token: string) {
-  return useQuery({
-    queryKey: [accountId, apiPaths.trips],
-    queryFn: ({ signal }) => apiJson<Trip[]>(apiPaths.trips, { token, signal }),
-    enabled: Boolean(token),
-  });
-}
-```
+برای نمونهٔ درخواست خصوصی، [نوع Trip و تابع useTrips](../frontend/src/features/accounts/useTrips.ts) را ببینید. [حساب جاری](../frontend/src/features/accounts/CurrentAccount.tsx) فهرست را فقط بعد از تأیید نقش مسافر نمایش می‌دهد.
 
 - برای خواندن از `useQuery` و برای ثبت یا تغییر از `useMutation` استفاده کنید. در `apiJson` گزینه‌های `method`، `body`، `token`، `signal` و `idempotencyKey` اختیاری‌اند. بدنه را به‌صورت شیء بدهید. پاسخ موفق این تابع باید JSON باشد. خطای HTTP از نوع `ApiError` با `status` و `detail` است.
 - کلید دادهٔ خصوصی را از شناسهٔ حساب، مسیر شامل شناسهٔ منبع و فیلترها بسازید. مثلاً `[accountId, apiPaths.messages(caseId), { after }]`. توکن در کلید قرار نمی‌گیرد. فیلترهای URL را با `URLSearchParams` بسازید.

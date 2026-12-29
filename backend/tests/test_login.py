@@ -15,6 +15,7 @@ from app.models import User
 from app.settings import Settings
 
 LOGIN = "/api/v1/auth/login"
+LOGOUT = "/api/v1/auth/logout"
 type LoginClient = tuple[AsyncClient, User, str, Settings]
 
 
@@ -109,3 +110,31 @@ def test_signing_key_configuration() -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, jwt_secret="short")
     assert len(Settings(_env_file=None, jwt_secret="").jwt_secret.get_secret_value()) >= 32
+
+
+@pytest.mark.parametrize("login_client", [("passenger", True), ("operator", True)], indirect=True)
+async def test_logout_only_ends_current_session(login_client: LoginClient) -> None:
+    client, user, password, settings = login_client
+
+    async def sign_in() -> dict[str, str]:
+        response = await client.post(LOGIN, json={"username": user.username, "password": password})
+        assert response.status_code == 200
+        return {"Authorization": "Bearer " + response.json()["access_token"]}
+
+    current, other = await sign_in(), await sign_in()
+    assert (await client.post(LOGOUT)).status_code == 401
+    result = await client.post(LOGOUT, headers=current)
+    assert result.status_code == 200
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json() == {"status": "ok"}
+    assert (await client.get("/api/v1/me", headers=current)).status_code == 401
+    assert (await client.get("/api/v1/trips", headers=current)).status_code == 401
+    assert (await client.post(LOGOUT, headers=current)).status_code == 401
+    assert (await client.get("/api/v1/me", headers=other)).status_code == 200
+    restarted = create_app(settings)
+    async with (
+        restarted.router.lifespan_context(restarted),
+        AsyncClient(transport=ASGITransport(app=restarted), base_url="http://test") as second,
+    ):
+        assert (await second.get("/api/v1/me", headers=current)).status_code == 401
+        assert (await second.get("/api/v1/me", headers=other)).status_code == 200

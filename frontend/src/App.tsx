@@ -1,17 +1,17 @@
-import { useEffect, useState } from "react";
 import { CurrentAccount } from "./features/accounts/CurrentAccount";
-import { Login, type Session } from "./features/accounts/Login";
+import { Login } from "./features/accounts/Login";
+import { useAccountSession } from "./features/accounts/useAccountSession";
 
 export function App() {
-  const [session, setSession] = useState<Session | null>(null);
-  useEffect(() => {
-    if (!session) return;
-    const timer = window.setTimeout(
-      () => setSession(null),
-      session.expires_in * 1000,
-    );
-    return () => window.clearTimeout(timer);
-  }, [session]);
+  const {
+    session,
+    sessionSignal,
+    signIn,
+    clearSession,
+    signOut,
+    pending,
+    unconfirmed,
+  } = useAccountSession();
 
   return (
     <main
@@ -51,13 +51,36 @@ export function App() {
           </svg>
         </header>
         <div className="p-7 sm:p-9">
-          {session ? (
-            <CurrentAccount
-              session={session}
-              onReauthenticate={() => setSession(null)}
-            />
+          {pending ? (
+            <p role="status">در حال خروج از حساب…</p>
+          ) : session && sessionSignal ? (
+            <>
+              <CurrentAccount
+                session={session}
+                sessionSignal={sessionSignal}
+                onReauthenticate={clearSession}
+              />
+              <button
+                type="button"
+                onClick={signOut}
+                className="mt-6 w-full cursor-pointer rounded-xl border border-emerald-800 py-3 font-bold text-emerald-900 hover:bg-emerald-50"
+              >
+                خروج از حساب
+              </button>
+            </>
           ) : (
-            <Login onLogin={setSession} />
+            <>
+              {unconfirmed && (
+                <p
+                  role="alert"
+                  className="mb-5 rounded-xl bg-amber-50 p-3 text-sm leading-7 text-amber-900"
+                >
+                  اطلاعات حساب از این صفحه پاک شد. خروج از سرور تأیید نشد و ممکن
+                  است نشست تا پایان اعتبار فعال بماند.
+                </p>
+              )}
+              <Login onLogin={signIn} />
+            </>
           )}
         </div>
       </section>

@@ -1,4 +1,5 @@
 from datetime import datetime
+from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
@@ -14,6 +15,12 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(sa.Text)
     role: Mapped[str] = mapped_column(sa.Enum("passenger", "operator", name="user_role"))
     is_active: Mapped[bool] = mapped_column(sa.Boolean, server_default=sa.text("true"))
+
+
+class RevokedSession(Base):
+    __tablename__ = "revoked_sessions"
+    jti: Mapped[UUID] = mapped_column(sa.Uuid, primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), index=True)
 
 
 class Vehicle(Base):
