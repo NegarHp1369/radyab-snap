@@ -65,7 +65,7 @@ async def test_other_routes_keep_fastapi_validation_errors(tmp_path: Path) -> No
 
 def test_api_matches_the_team_contract(tmp_path):
     app = create_app(Settings(_env_file=None), tmp_path)
-    rows = re.findall(r"^\| `([A-Z]+) (/[^`]+)` \|", CONTRACT.read_text(), re.M)
+    rows = re.findall(r"^\| `([A-Z]+) (/[^`]+)` \|", CONTRACT.read_text(encoding="utf-8"), re.M)
     expected = {(method, "/api/v1" + path) for method, path in rows}
     assert len(rows) == len(expected)
     actual = {
