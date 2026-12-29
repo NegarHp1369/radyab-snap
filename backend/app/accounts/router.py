@@ -4,7 +4,8 @@ from app.db import SessionDep
 from app.errors import private_validation
 from app.pending import Pending
 
-from .schemas import LoginError, LoginInput, LoginResult
+from .dependencies import CurrentUserDep
+from .schemas import AccountError, Identity, LoginInput, LoginResult
 from .service import authenticate
 
 router = APIRouter(tags=["Accounts & trips"])
@@ -14,8 +15,8 @@ INVALID_LOGIN_INPUT = "Invalid login input"
 @router.post(
     "/auth/login",
     responses={
-        401: {"model": LoginError, "description": "Invalid credentials"},
-        422: {"model": LoginError, "description": INVALID_LOGIN_INPUT},
+        401: {"model": AccountError, "description": "Invalid credentials"},
+        422: {"model": AccountError, "description": INVALID_LOGIN_INPUT},
     },
 )
 @private_validation(INVALID_LOGIN_INPUT)
@@ -34,9 +35,10 @@ async def logout() -> Pending:
     return Pending()
 
 
-@router.get("/me", status_code=501)
-async def current_user() -> Pending:
-    return Pending()
+@router.get("/me", responses={401: {"model": AccountError, "description": "Invalid session"}})
+async def current_user(user: CurrentUserDep, response: Response) -> Identity:
+    response.headers["Cache-Control"] = "no-store"
+    return user
 
 
 @router.get("/trips", status_code=501)

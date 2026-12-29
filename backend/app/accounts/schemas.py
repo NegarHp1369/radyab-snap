@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+type Role = Literal["passenger", "operator"]
+
 
 class LoginInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -10,14 +12,14 @@ class LoginInput(BaseModel):
     password: SecretStr = Field(min_length=1)
 
 
-class LoginError(BaseModel):
+class AccountError(BaseModel):
     detail: str
 
 
 class Identity(BaseModel):
     id: int
     display_name: str
-    role: Literal["passenger", "operator"]
+    role: Role
 
 
 class LoginResult(BaseModel):

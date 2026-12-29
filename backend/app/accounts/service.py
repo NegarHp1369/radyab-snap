@@ -13,9 +13,10 @@ from starlette.concurrency import run_in_threadpool
 from app.models import User
 from app.settings import Settings
 
-from .schemas import Identity, LoginInput, LoginResult
+from .schemas import Identity, LoginInput, LoginResult, Role
 
 TOKEN_SECONDS = 1800
+TOKEN_ALGORITHM = "HS256"
 _hasher = PasswordHasher()
 # Unknown users still go through the same expensive verification step.
 _dummy_hash = _hasher.hash(token_urlsafe())
@@ -53,10 +54,52 @@ async def authenticate(
             "jti": uuid4().hex,
         },
         settings.jwt_secret.get_secret_value(),
-        algorithm="HS256",
+        algorithm=TOKEN_ALGORITHM,
     )
     return LoginResult(
         access_token=token,
         expires_in=TOKEN_SECONDS,
         user=Identity(id=account.id, display_name=account.display_name, role=account.role),
     )
+
+
+def invalid_credentials() -> HTTPException:
+    return HTTPException(
+        401, "Invalid authentication credentials", headers={"WWW-Authenticate": "Bearer"}
+    )
+
+
+async def resolve_identity(db: AsyncSession, settings: Settings, token: str | None) -> Identity:
+    if not token:
+        raise invalid_credentials()
+    try:
+        claims = jwt.decode(
+            token,
+            settings.jwt_secret.get_secret_value(),
+            algorithms=[TOKEN_ALGORITHM],
+            options={"require": ["sub", "role", "iat", "exp", "jti"]},
+        )
+        user_id = int(claims["sub"])
+    except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError):
+        raise invalid_credentials() from None
+    if not 0 < user_id < 2**63 or str(user_id) != claims["sub"]:
+        raise invalid_credentials()
+
+    # Finish the identity lookup before the consuming service starts its transaction.
+    async with db.begin():
+        row = (
+            await db.execute(
+                select(User.id, User.display_name, User.role).where(
+                    User.id == user_id, User.is_active.is_(True)
+                )
+            )
+        ).one_or_none()
+    if row is None or row.role != claims["role"]:
+        raise invalid_credentials()
+    return Identity(id=row.id, display_name=row.display_name, role=row.role)
+
+
+def require_role(user: Identity, role: Role) -> Identity:
+    if user.role != role:
+        raise HTTPException(403, "Forbidden")
+    return user

@@ -19,21 +19,28 @@ function submit() {
   fireEvent.click(screen.getByRole("button", { name: "ورود" }));
 }
 
-it("submits credentials once and shows the signed-in identity", async () => {
-  const request = vi.fn().mockResolvedValue(
-    Response.json({
-      access_token: "mock-token",
-      token_type: "bearer",
-      expires_in: 1800,
-      user: { id: 1, display_name: "سارا", role: "passenger" },
-    }),
-  );
+function loginResponse() {
+  return Response.json({
+    access_token: "mock-token",
+    token_type: "bearer",
+    expires_in: 1800,
+    user: { id: 1, display_name: "نام قبلی", role: "passenger" },
+  });
+}
+
+it("submits credentials once and reads the current identity with a bearer token", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(loginResponse())
+    .mockResolvedValueOnce(
+      Response.json({ id: 1, display_name: "سارا", role: "passenger" }),
+    );
   vi.stubGlobal("fetch", request);
   render(<App />, { wrapper: ApiProvider });
   submit();
   expect(await screen.findByText("سارا، خوش آمدید")).toBeTruthy();
   expect(screen.getByText("مسافر")).toBeTruthy();
-  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledTimes(2);
   expect(request).toHaveBeenCalledWith(
     "/api/v1/auth/login",
     expect.objectContaining({
@@ -41,7 +48,38 @@ it("submits credentials once and shows the signed-in identity", async () => {
       body: JSON.stringify({ username: "passenger1", password: "synthetic" }),
     }),
   );
+  expect(request).toHaveBeenLastCalledWith(
+    "/api/v1/me",
+    expect.objectContaining({
+      method: "GET",
+      signal: expect.any(AbortSignal),
+    }),
+  );
+  expect(request.mock.calls[1][1].headers.get("Authorization")).toBe(
+    "Bearer mock-token",
+  );
   expect(document.body.textContent).not.toContain("mock-token");
+});
+
+it("hides the previous identity when the session is no longer valid", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(loginResponse())
+      .mockResolvedValueOnce(
+        Response.json(
+          { detail: "Invalid authentication credentials" },
+          { status: 401 },
+        ),
+      ),
+  );
+  render(<App />, { wrapper: ApiProvider });
+  submit();
+  const retry = await screen.findByRole("button", { name: "ورود دوباره" });
+  expect(document.body.textContent).not.toContain("نام قبلی");
+  fireEvent.click(retry);
+  expect(screen.getByLabelText("نام کاربری")).toBeTruthy();
 });
 
 it("clears the password and allows another attempt after rejection", async () => {
