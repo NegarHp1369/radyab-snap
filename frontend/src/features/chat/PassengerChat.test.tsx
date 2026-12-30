@@ -88,3 +88,32 @@ it("sends on Enter only and reuses the draft ID after failure", async () => {
     client_message_id: expect.any(String),
   });
 });
+
+it("keeps the handoff key on retry and follows the server's latest assignment", async () => {
+  const keys: string[] = [];
+  vi.stubGlobal("fetch", async (path: string, options: RequestInit) => {
+    if (path.endsWith("/request-operator")) {
+      keys.push(new Headers(options.headers).get("Idempotency-Key")!);
+      return keys.length === 1
+        ? Response.json({ detail: "lost" }, { status: 503 })
+        : Response.json({ case_id: 9, status: "waiting" });
+    }
+    return Response.json(
+      path.includes("messages")
+        ? []
+        : keys.length === 2
+          ? detail
+          : { ...detail, status: "ai_active", operator: null },
+    );
+  });
+  render(<PassengerChat {...props} />, { wrapper: ApiProvider });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "درخواست کارشناس" }),
+  );
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getByRole("button", { name: "درخواست کارشناس" }));
+  await screen.findByText(/سارا/);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  expect(screen.queryByRole("button", { name: "درخواست کارشناس" })).toBeNull();
+});

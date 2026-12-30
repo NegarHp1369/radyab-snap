@@ -61,7 +61,9 @@ async def chat(database_url, tmp_path):
             yield client, sessions, trips[0].id, tokens
         finally:
             async with sessions.begin() as db:
-                ids = select(Case.id).where(Case.trip_id.in_([t.id for t in trips]))
+                ids = select(Case.id).where(
+                    Case.trip_id.in_(select(Trip.id).where(Trip.vehicle_id == car.id))
+                )
                 for model in (AIRequest, Message, CaseEvent):
                     await db.execute(delete(model).where(model.case_id.in_(ids)))
                 await db.execute(delete(Case).where(Case.id.in_(ids)))
@@ -154,3 +156,79 @@ async def test_owner_sees_operator_and_ordered_public_history_after_acceptance(c
     history = await client.get(path + "/messages?after=0")
     assert [m["body"] for m in history.json()] == ["کلید", "پاسخ"]
     assert (await client.get(path + "/messages?after=1")).json() == [sent.json()]
+
+
+async def test_handoff_replay_and_new_key_before_and_after_claim(chat):
+    client, sessions, trip, tokens = chat
+    case_id = (await client.post("cases", json=report(trip))).json()["case_id"]
+    url = f"cases/{case_id}/request-operator"
+    headers = {"Idempotency-Key": str(uuid4())}
+    first = await client.post(url, headers=headers)
+    assert first.status_code == 200
+    duplicate = await client.post(url, headers={"Idempotency-Key": str(uuid4())})
+    assert duplicate.status_code == 409
+    accepted = await client.post(
+        f"cases/{case_id}/accept",
+        headers={"Authorization": tokens[2], "Idempotency-Key": str(uuid4())},
+    )
+    assert accepted.status_code == 200
+    replay = await client.post(url, headers=headers)
+    assert replay.status_code == 200
+    assert first.json() == replay.json() == {"case_id": case_id, "status": "waiting"}
+    assert (await client.post(url, headers={"Idempotency-Key": str(uuid4())})).status_code == 409
+    async with sessions() as db:
+        case = await db.get(Case, case_id)
+        assert (case.version, case.chat_version) == (3, 1)  # opened, requested, accepted
+        assert (case.status, case.operator_id) == ("in_progress", accepted.json()["operator_id"])
+        events = await db.scalars(
+            select(CaseEvent.kind).where(CaseEvent.case_id == case_id).order_by(CaseEvent.id)
+        )
+        assert list(events) == ["opened", "operator_requested", "accepted"]
+
+
+async def test_handoff_hides_ownership_and_rejects_changed_input(chat):
+    client, _, trip, tokens = chat
+    case_id = (await client.post("cases", json=report(trip))).json()["case_id"]
+    path = f"cases/{case_id}/request-operator"
+    key = {"Idempotency-Key": str(uuid4())}
+    foreign = {**key, "Authorization": tokens[1]}
+    unknown = await client.post(f"cases/{2**62}/request-operator", headers=foreign)
+    private = await client.post(path, headers=foreign)
+    assert unknown.status_code == private.status_code == 404
+    assert unknown.json() == private.json()
+    assert (await client.post(path, headers={**key, "Authorization": tokens[2]})).status_code == 403
+    invalid = {"status": "closed"}
+    assert (await client.post(path, headers=key, json=invalid)).status_code == 422
+    first = await client.post(path, headers=key)
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "no-store"
+    assert (await client.post(path, headers=key, json=invalid)).status_code == 409
+
+
+async def test_concurrent_handoffs_on_different_trips_share_only_one_key(chat):
+    client, sessions, trip, _ = chat
+    async with sessions.begin() as db:
+        original = await db.get(Trip, trip)
+        other = Trip(
+            passenger_id=original.passenger_id,
+            vehicle_id=original.vehicle_id,
+            origin="B",
+            destination="C",
+            ended_at=datetime.now(UTC),
+        )
+        db.add(other)
+    ids = [(await client.post("cases", json=report(t))).json()["case_id"] for t in (trip, other.id)]
+    key = {"Idempotency-Key": str(uuid4())}
+    responses = await asyncio.gather(
+        *(client.post(f"cases/{i}/request-operator", headers=key) for i in ids)
+    )
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    async with sessions() as db:
+        for i, r in zip(ids, responses, strict=True):
+            case = await db.get(Case, i)
+            job = await db.scalar(select(AIRequest).where(AIRequest.case_id == i))
+            assert (case.status, case.version, job.status) == (
+                ("waiting", 2, "interrupted")
+                if r.status_code == 200
+                else ("ai_active", 1, "queued")
+            )

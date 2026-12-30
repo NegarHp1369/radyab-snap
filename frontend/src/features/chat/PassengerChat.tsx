@@ -1,3 +1,4 @@
+import { RequestOperator } from "./RequestOperator";
 import { DraftComposer } from "../accounts/DraftComposer";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiJson, ApiError } from "../../api/client";
@@ -150,6 +151,16 @@ export function PassengerChat({
               </li>
             ))}
           </ol>
+          {info.status === "ai_active" && (
+            <RequestOperator
+              caseId={caseId}
+              token={token}
+              signal={sessionSignal}
+              onReauthenticate={onReauthenticate}
+              refresh={refresh}
+            />
+          )}
+
           {info.status !== "closed" && (
             <DraftComposer
               caseId={caseId}
