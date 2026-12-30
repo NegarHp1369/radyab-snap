@@ -1,18 +1,37 @@
-from fastapi import APIRouter, Query, Response
+from typing import Annotated
+from uuid import UUID
 
-from app.accounts.dependencies import CurrentUserDep
+from fastapi import APIRouter, Header, HTTPException, Query, Response
+
+from app.accounts.dependencies import CurrentUserDep, PassengerDep
+from app.accounts.schemas import AccountError
 from app.db import SessionDep
+from app.errors import private_validation
 from app.pending import Pending
 
-from .schemas import CaseDetailResult, MessageResult
-from .service import get_case_detail, list_case_messages
+from .schemas import CaseDetailResult, MessageResult, OpenCase, OpenedCase
+from .service import get_case_detail, list_case_messages, open_case
 
 router = APIRouter(tags=["Cases & messages"])
 
 
-@router.post("/cases", status_code=501)
-async def create_case() -> Pending:
-    return Pending()
+ERRORS = {code: {"model": AccountError} for code in (401, 403, 404, 409, 422)}
+INVALID = "Invalid chat input"
+
+
+@router.post("/cases", status_code=201, responses=ERRORS)
+@private_validation(INVALID)
+async def create_case(
+    payload: OpenCase,
+    user: PassengerDep,
+    db: SessionDep,
+    response: Response,
+    key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+) -> OpenedCase:
+    if key is not None and key != payload.client_message_id:
+        raise HTTPException(422, INVALID)
+    response.headers["Cache-Control"] = "no-store"
+    return await open_case(db, user, payload)
 
 
 @router.get("/cases/{id}", response_model=CaseDetailResult)
