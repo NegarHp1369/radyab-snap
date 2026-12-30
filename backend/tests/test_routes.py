@@ -8,6 +8,8 @@ from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
 from httpx import ASGITransport, AsyncClient
 
+from app.accounts.dependencies import get_current_user
+from app.accounts.schemas import Identity
 from app.main import API_PREFIX, create_app
 from app.pending import Pending
 from app.settings import Settings
@@ -57,8 +59,12 @@ def test_duplicate_inside_nested_router_is_detected() -> None:
 
 async def test_other_routes_keep_fastapi_validation_errors(tmp_path: Path) -> None:
     app = create_app(Settings(_env_file=None, preview_only=False), tmp_path)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.get("/api/v1/cases/not-an-integer")
+    app.dependency_overrides[get_current_user] = lambda: Identity(
+        id=1, display_name="Test", role="passenger"
+    )
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/v1/cases/not-an-integer")
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["path", "id"]
 
