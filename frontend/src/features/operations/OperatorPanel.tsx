@@ -1,0 +1,223 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { ApiError, apiJson } from "../../api/client";
+import { apiPaths } from "../../api/paths";
+
+const tabs = [
+  ["waiting", "در انتظار"],
+  ["in_progress", "پرونده‌های من"],
+  ["closed", "بسته‌شده"],
+] as const;
+type Tab = (typeof tabs)[number][0];
+const kinds = {
+  earbud_case: "کیس هندزفری",
+  wallet: "کیف پول",
+  phone: "گوشی",
+  bag: "کیف",
+  keys: "کلید",
+  other: "سایر",
+};
+type Summary = {
+  id: number;
+  tracking_code: string;
+  kind: keyof typeof kinds;
+  status: Tab;
+  assignee: string | null;
+};
+type Props = {
+  accountId: number;
+  token: string;
+  sessionSignal: AbortSignal;
+  onReauthenticate: () => void;
+  onSelect?: (caseId: number | null) => void;
+};
+
+export function OperatorPanel(props: Props) {
+  return <Queue key={props.accountId} {...props} />;
+}
+
+function Queue({
+  accountId,
+  token,
+  sessionSignal,
+  onReauthenticate,
+  onSelect,
+}: Props) {
+  const [tab, setTab] = useState<Tab>("waiting");
+  const [search, setSearch] = useState("");
+  const [settledSearch, setSettledSearch] = useState("");
+  const term = search.trim();
+  const debouncing = term !== settledSearch;
+  useEffect(() => {
+    if (!debouncing) return;
+    const timer = window.setTimeout(() => setSettledSearch(term), 250);
+    return () => window.clearTimeout(timer);
+  }, [term, debouncing]);
+  const [kind, setKind] = useState("");
+  const [selected, setSelected] = useState<number | null>(null);
+  const params = new URLSearchParams({ status: tab });
+  if (tab === "in_progress") params.set("mine", "true");
+  if (term) params.set("q", term);
+  const path = apiPaths.cases + "?" + params.toString();
+  const query = useQuery<Summary[]>({
+    queryKey: [accountId, apiPaths.cases, params.toString()],
+    enabled: ({ state }) =>
+      !debouncing &&
+      !(state.error instanceof ApiError && state.error.status === 422),
+    queryFn: ({ signal }) =>
+      apiJson<Summary[]>(path, {
+        token,
+        signal: AbortSignal.any([signal, sessionSignal]),
+      }),
+    gcTime: 0,
+    networkMode: "always",
+  });
+  const rows = query.data?.filter((row) => !kind || row.kind === kind) ?? [];
+  const error = query.error instanceof ApiError ? query.error.status : null;
+  const removed =
+    selected !== null &&
+    query.isSuccess &&
+    !query.isFetching &&
+    !rows.some((row) => row.id === selected);
+  useEffect(() => {
+    if (!removed) return;
+    setSelected(null);
+    onSelect?.(null);
+  }, [removed, onSelect]);
+  function select(id: number | null) {
+    if (id === selected) return;
+    setSelected(id);
+    onSelect?.(id);
+  }
+  function changeSearch(value: string) {
+    select(null);
+    setSearch(value);
+    if (!value.trim()) setSettledSearch("");
+  }
+  return (
+    <section
+      dir="rtl"
+      aria-label="پرونده‌ها"
+      className="mt-6 space-y-4 text-slate-900"
+    >
+      <h2 className="text-xl font-bold">پرونده‌ها</h2>
+      <div
+        role="group"
+        aria-label="وضعیت پرونده"
+        className="flex rounded-xl bg-emerald-50 p-1 text-sm"
+      >
+        {tabs.map(([value, label]) => (
+          <button
+            type="button"
+            key={value}
+            aria-pressed={tab === value}
+            className="grow rounded-lg px-1 py-3 aria-pressed:bg-emerald-900 aria-pressed:text-white"
+            onClick={() => {
+              if (value !== tab) {
+                select(null);
+                setTab(value);
+              }
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <label className="block text-sm">
+        کد پیگیری
+        <input
+          type="search"
+          dir="ltr"
+          value={search}
+          onChange={(event) => changeSearch(event.target.value)}
+          className="mt-1 w-full rounded-xl border border-slate-300 p-3"
+        />
+      </label>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <select
+          aria-label="نوع وسیله"
+          className="rounded-xl border border-slate-300 p-2"
+          value={kind}
+          onChange={(event) => {
+            select(null);
+            setKind(event.target.value);
+          }}
+        >
+          <option value="">همهٔ وسایل</option>
+          {Object.entries(kinds).map(([key, title]) => (
+            <option key={key} value={key}>
+              {title}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="p-2 text-emerald-800 underline"
+          onClick={() => {
+            setKind("");
+            changeSearch("");
+          }}
+        >
+          پاک کردن فیلترها
+        </button>
+      </div>
+      {debouncing || query.isPending ? (
+        <p role="status">در حال دریافت پرونده‌ها…</p>
+      ) : error === 422 ? (
+        <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-900">
+          فیلترهای جست‌وجو معتبر نیستند. کد پیگیری را اصلاح کنید یا فیلترها را
+          پاک کنید.
+        </p>
+      ) : query.isError ? (
+        <div role="alert" className="rounded-xl bg-red-50 p-4 text-red-900">
+          {error === 401
+            ? "نشست شما معتبر نیست."
+            : error === 403
+              ? "به این فهرست دسترسی ندارید."
+              : "دریافت پرونده‌ها انجام نشد."}
+          <button
+            type="button"
+            className="mx-2 underline"
+            onClick={
+              error === 401 ? onReauthenticate : () => void query.refetch()
+            }
+          >
+            {error === 401 ? "ورود دوباره" : "تلاش دوباره"}
+          </button>
+        </div>
+      ) : rows.length === 0 ? (
+        <p role="status">پرونده‌ای پیدا نشد.</p>
+      ) : (
+        <ul className="space-y-2">
+          {rows.map((row) => (
+            <li key={row.id}>
+              <button
+                type="button"
+                aria-pressed={selected === row.id}
+                onClick={() => select(row.id)}
+                className="w-full rounded-xl border border-slate-200 p-4 text-start aria-pressed:border-emerald-700 aria-pressed:bg-emerald-50"
+              >
+                <span className="flex flex-wrap justify-between gap-2 font-bold">
+                  <bdi dir="ltr" className="break-all">
+                    {row.tracking_code}
+                  </bdi>
+                  {kinds[row.kind]}
+                </span>
+                <span className="mt-2 flex flex-wrap justify-between gap-2 text-sm text-slate-600">
+                  <span>
+                    {row.status === "in_progress"
+                      ? "در حال رسیدگی"
+                      : row.status === "waiting"
+                        ? "در انتظار"
+                        : "بسته‌شده"}
+                  </span>
+                  <span>{row.assignee ?? "بدون کارشناس"}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
