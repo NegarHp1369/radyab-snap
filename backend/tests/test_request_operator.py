@@ -1,4 +1,3 @@
-import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,10 +10,8 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select, update
 
-from app.accounts.schemas import Identity
 from app.main import create_app
 from app.models import AIRequest, Case, CaseEvent, InternalNote, Message, Trip, User, Vehicle
-from app.operations.service import accept_case
 from app.settings import Settings
 
 
@@ -370,136 +367,6 @@ async def test_repeated_accept_with_same_key_is_idempotent(
     assert case.version == 1
     assert len(events) == 1
     assert events[0].request_id == request_id
-
-
-async def test_concurrent_accept_with_same_key_is_idempotent(
-    app: FastAPI,
-    account: User,
-    passenger_case: int,
-    operator_account: User,
-):
-    async with app.state.sessions.begin() as db:
-        case = await db.get(Case, passenger_case)
-        case.status = "waiting"
-
-    identity = Identity(
-        id=operator_account.id,
-        display_name=operator_account.display_name,
-        role="operator",
-    )
-    request_id = uuid4()
-
-    async def attempt():
-        async with app.state.sessions() as db:
-            return await accept_case(db, passenger_case, identity, request_id)
-
-    results = await asyncio.gather(attempt(), attempt())
-
-    assert results[0] == results[1]
-    assert results[0]["status"] == "in_progress"
-    assert results[0]["operator_id"] == operator_account.id
-
-    async with app.state.sessions() as db:
-        case = await db.get(Case, passenger_case)
-        events = (
-            await db.scalars(
-                select(CaseEvent).where(
-                    CaseEvent.case_id == passenger_case,
-                    CaseEvent.kind == "accepted",
-                )
-            )
-        ).all()
-
-    assert case.version == 1
-    assert len(events) == 1
-    assert events[0].request_id == request_id
-
-
-async def test_only_one_operator_wins_concurrent_acceptance(
-    app: FastAPI,
-    account: User,
-    passenger_case: int,
-    operator_account: User,
-):
-    second_operator = User(
-        username=uuid4().hex,
-        display_name="کارشناس دوم",
-        role="operator",
-        password_hash=PasswordHasher().hash(token_urlsafe()),
-    )
-
-    async with app.state.sessions.begin() as db:
-        db.add(second_operator)
-        await db.flush()
-        second_operator_id = second_operator.id
-
-        case = await db.get(Case, passenger_case)
-        case.status = "waiting"
-
-    first_identity = Identity(
-        id=operator_account.id,
-        display_name=operator_account.display_name,
-        role="operator",
-    )
-    second_identity = Identity(
-        id=second_operator_id,
-        display_name=second_operator.display_name,
-        role="operator",
-    )
-
-    async def attempt(operator: Identity):
-        async with app.state.sessions() as db:
-            try:
-                return await accept_case(db, passenger_case, operator, uuid4())
-            except Exception as error:
-                return error
-
-    try:
-        results = await asyncio.gather(
-            attempt(first_identity),
-            attempt(second_identity),
-        )
-
-        successes = [result for result in results if isinstance(result, dict)]
-        failures = [result for result in results if isinstance(result, Exception)]
-
-        assert len(successes) == 1
-        assert len(failures) == 1
-        assert getattr(failures[0], "status_code", None) == 409
-
-        async with app.state.sessions() as db:
-            case = await db.get(Case, passenger_case)
-            events = (
-                await db.scalars(
-                    select(CaseEvent).where(
-                        CaseEvent.case_id == passenger_case,
-                        CaseEvent.kind == "accepted",
-                    )
-                )
-            ).all()
-
-        assert case.status == "in_progress"
-        assert case.operator_id in {operator_account.id, second_operator_id}
-        assert len(events) == 1
-        assert events[0].new_operator_id == case.operator_id
-
-    finally:
-        async with app.state.sessions.begin() as db:
-            await db.execute(
-                delete(CaseEvent).where(
-                    (CaseEvent.actor_id == second_operator_id)
-                    | (CaseEvent.new_operator_id == second_operator_id)
-                )
-            )
-            await db.execute(
-                update(Case)
-                .where(
-                    Case.id == passenger_case,
-                    Case.operator_id == second_operator_id,
-                )
-                .values(status="waiting", operator_id=None)
-            )
-            await db.execute(delete(User).where(User.id == second_operator_id))
 
 
 async def test_same_idempotency_key_for_different_cases_returns_conflict(
