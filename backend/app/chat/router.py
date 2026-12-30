@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Header, HTTPException, Path, Query, Response
 
 from app.accounts.dependencies import CurrentUserDep, PassengerDep
 from app.accounts.schemas import AccountError
@@ -9,8 +9,8 @@ from app.db import SessionDep
 from app.errors import private_validation
 from app.pending import Pending
 
-from .schemas import CaseDetailResult, MessageResult, OpenCase, OpenedCase
-from .service import get_case_detail, list_case_messages, open_case
+from .schemas import CaseDetailResult, ChatInput, MessageResult, OpenCase, OpenedCase
+from .service import get_case_detail, list_case_messages, open_case, post_message
 
 router = APIRouter(tags=["Cases & messages"])
 
@@ -57,9 +57,17 @@ async def list_messages(
     return await list_case_messages(db, id, after, user)
 
 
-@router.post("/cases/{id}/messages", status_code=501)
-async def send_message(id: int) -> Pending:
-    return Pending()
+@router.post("/cases/{id}/messages", responses=ERRORS)
+@private_validation(INVALID)
+async def send_message(
+    id: Annotated[int, Path(gt=0, lt=2**63)],
+    payload: ChatInput,
+    user: CurrentUserDep,
+    db: SessionDep,
+    response: Response,
+) -> MessageResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await post_message(db, id, user, payload)
 
 
 @router.post("/cases/{id}/messages/{message_id}/retry", status_code=501)

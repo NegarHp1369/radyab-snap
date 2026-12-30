@@ -1,24 +1,28 @@
 import hashlib
+from datetime import UTC, datetime
 from secrets import token_hex
+from uuid import UUID, uuid4
 
 import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.schemas import Identity
-from app.models import Case, CaseEvent, Message, Trip, User
+from app.models import AIRequest, Case, CaseEvent, Message, Trip, User
 
-from .schemas import ChatInput, OpenCase, OpenedCase
+from .schemas import ChatInput, MessageResult, OpenCase, OpenedCase
 
 
-async def _authorized_case(db: AsyncSession, case_id: int, user: Identity):
-    result = await db.execute(
+async def _authorized_case(db: AsyncSession, case_id: int, user: Identity, *, write: bool = False):
+    statement = (
         sa.select(Case, Trip.passenger_id, User.id, User.display_name)
         .join(Trip, Trip.id == Case.trip_id)
         .outerjoin(User, User.id == Case.operator_id)
         .where(Case.id == case_id)
     )
-    row = result.one_or_none()
+    if write:
+        statement = statement.with_for_update(of=Case)
+    row = (await db.execute(statement)).one_or_none()
 
     if row is None:
         raise HTTPException(status_code=404, detail="Case not found")
@@ -90,11 +94,13 @@ async def append_human_message(
         sender=user.role,
         body=payload.body,
         status="complete",
-        finished_at=sa.func.clock_timestamp(),
+        finished_at=datetime.now(UTC),
     )
     case.chat_version += 1
     db.add(message)
     await db.flush()
+    if case.status == "ai_active" and user.role == "passenger":
+        await queue_reply(db, case, message.id, 1, uuid4())
     return message
 
 
@@ -153,3 +159,53 @@ async def open_case(db: AsyncSession, user: Identity, payload: OpenCase) -> Open
             )
             await append_human_message(db, case, user, payload)
         return OpenedCase(case_id=case.id, tracking_code=case.tracking_code)
+
+
+async def queue_reply(
+    db: AsyncSession, case: Case, message_id: int, attempt: int, key: UUID
+) -> AIRequest:
+    active = await db.scalar(
+        sa.select(AIRequest.id).where(
+            AIRequest.case_id == case.id,
+            AIRequest.purpose == "chat",
+            AIRequest.status.in_(("queued", "streaming")),
+        )
+    )
+    if active is not None:
+        raise HTTPException(409, "Reply already pending")
+    job = AIRequest(
+        case_id=case.id,
+        trigger_message_id=message_id,
+        request_id=key,
+        purpose="chat",
+        attempt_no=attempt,
+        source_chat_version=case.chat_version,
+        status="queued",
+        model_name="pending",
+        input_tokens=0,
+    )
+    db.add(job)
+    await db.flush()
+    return job
+
+
+async def post_message(
+    db: AsyncSession, case_id: int, user: Identity, payload: ChatInput
+) -> MessageResult:
+    async with db.begin():
+        case, _, _ = await _authorized_case(db, case_id, user, write=True)
+        existing = await db.scalar(
+            sa.select(Message).where(
+                Message.case_id == case_id,
+                Message.author_id == user.id,
+                Message.client_message_id == payload.client_message_id,
+            )
+        )
+        if existing is not None:
+            if existing.body != payload.body:
+                raise HTTPException(409, "Message ID conflict")
+            return MessageResult.model_validate(existing, from_attributes=True)
+        if case.status == "closed" or (user.role == "operator" and case.status != "in_progress"):
+            raise HTTPException(409, "Case is not writable")
+        message = await append_human_message(db, case, user, payload)
+        return MessageResult.model_validate(message, from_attributes=True)

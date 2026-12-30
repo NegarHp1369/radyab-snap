@@ -99,3 +99,34 @@ async def test_open_case_requires_trip_owner_and_is_atomic(chat):
             data["body"],
             event.actor_id,
         )
+
+
+async def test_message_replay_creates_one_job_even_when_concurrent(chat):
+    client, sessions, trip, tokens = chat
+    case_id = (await client.post("cases", json=report(trip))).json()["case_id"]
+    path = f"cases/{case_id}/messages"
+    data = {"client_message_id": str(uuid4()), "body": "جا کلیدی سفید"}
+    assert (
+        await client.post(path, json=data, headers={"Authorization": tokens[1]})
+    ).status_code == 404
+    async with sessions.begin() as db:
+        first = (await db.scalars(select(AIRequest).where(AIRequest.case_id == case_id))).one()
+        first.status = "interrupted"
+        first.finished_at = datetime.now(UTC)
+    a, b = await asyncio.gather(*(client.post(path, json=data) for _ in range(2)))
+    assert a.status_code == b.status_code == 200
+    assert a.json() == b.json()
+    assert a.json()["seq_no"] == 2
+    assert (await client.post(path, json={**data, "body": "changed"})).status_code == 409
+    async with sessions() as db:
+        case = await db.get(Case, case_id)
+        jobs = list(
+            await db.scalars(
+                select(AIRequest).where(AIRequest.case_id == case_id).order_by(AIRequest.id)
+            )
+        )
+        assert len(jobs) == 2
+        assert jobs[-1].trigger_message_id == a.json()["id"]
+        assert jobs[-1].status == "queued"
+        assert jobs[-1].source_chat_version == case.chat_version == 2
+        assert len(list(await db.scalars(select(Message).where(Message.case_id == case_id)))) == 2
