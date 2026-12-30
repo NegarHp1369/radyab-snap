@@ -1,16 +1,18 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Header, Query, Response
+from fastapi import APIRouter, Header, Path, Query, Response
 from pydantic import BaseModel
 
 from app.accounts.dependencies import OperatorDep, PassengerDep
 from app.accounts.schemas import AccountError
 from app.db import SessionDep
+from app.errors import private_validation
 from app.pending import Pending
 
+from .accept import INVALID_INPUT, AcceptBody, AcceptError, AcceptResult
+from .accept import accept_case as claim_case
 from .schemas import CaseFilters, CaseSummary
-from .service import accept_case as accept_case_service
 from .service import find_cases
 from .service import request_operator as request_operator_service
 
@@ -20,12 +22,6 @@ router = APIRouter(tags=["Operator queue & notes"])
 class RequestOperatorResult(BaseModel):
     case_id: int
     status: str
-
-
-class AcceptCaseResult(BaseModel):
-    case_id: int
-    status: str
-    operator_id: int
 
 
 @router.get("/cases", responses={401: {"model": AccountError}, 403: {"model": AccountError}})
@@ -49,14 +45,27 @@ async def request_operator(
     return await request_operator_service(db, id, user, idempotency_key)
 
 
-@router.post("/cases/{id}/accept", response_model=AcceptCaseResult)
+@router.post(
+    "/cases/{id}/accept",
+    responses={
+        401: {"model": AcceptError, "description": "Invalid session"},
+        403: {"model": AcceptError, "description": "Forbidden"},
+        404: {"model": AcceptError, "description": "Case not found"},
+        409: {"model": AcceptError, "description": "Case or idempotency key conflict"},
+        422: {"model": AcceptError, "description": INVALID_INPUT},
+    },
+)
+@private_validation(INVALID_INPUT)
 async def accept_case(
-    id: int,
+    id: Annotated[int, Path(gt=0, lt=2**63)],
+    operator: OperatorDep,
     db: SessionDep,
-    user: OperatorDep,
-    idempotency_key: UUID = Header(alias="Idempotency-Key"),  # noqa: B008
-) -> dict:
-    return await accept_case_service(db, id, user, idempotency_key)
+    response: Response,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    body: AcceptBody | None = None,
+) -> AcceptResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await claim_case(db, operator, id, idempotency_key, body)
 
 
 @router.get("/operators", status_code=501)
