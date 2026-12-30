@@ -1,7 +1,16 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    RootModel,
+    StringConstraints,
+    field_validator,
+)
 
 type CaseStatus = Literal["waiting", "in_progress", "closed", "ai_active"]
 
@@ -24,6 +33,15 @@ class CaseSummary(BaseModel):
     kind: str
     status: CaseStatus
     assignee: str | None
+
+
+class HandoffBody(RootModel[dict[str, JsonValue]]):
+    """Omit the body or send an empty object."""
+
+
+class RequestOperatorResult(BaseModel):
+    case_id: int
+    status: Literal["waiting"] = "waiting"
 
 
 class NoteCreate(BaseModel):

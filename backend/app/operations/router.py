@@ -2,7 +2,6 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Path, Query, Response
-from pydantic import BaseModel
 
 from app.accounts.dependencies import OperatorDep, PassengerDep
 from app.accounts.schemas import AccountError
@@ -12,7 +11,15 @@ from app.pending import Pending
 
 from .accept import INVALID_INPUT, AcceptBody, AcceptError, AcceptResult
 from .accept import accept_case as claim_case
-from .schemas import CaseFilters, CaseSummary, NoteCreate, NoteError, NoteResult
+from .schemas import (
+    CaseFilters,
+    CaseSummary,
+    HandoffBody,
+    NoteCreate,
+    NoteError,
+    NoteResult,
+    RequestOperatorResult,
+)
 from .service import create_note as create_note_service
 from .service import find_cases
 from .service import list_notes as list_notes_service
@@ -30,11 +37,6 @@ NOTE_ERRORS = {
 router = APIRouter(tags=["Operator queue & notes"])
 
 
-class RequestOperatorResult(BaseModel):
-    case_id: int
-    status: str
-
-
 @router.get("/cases", responses={401: {"model": AccountError}, 403: {"model": AccountError}})
 async def list_cases(
     filters: Annotated[CaseFilters, Query()],
@@ -46,14 +48,21 @@ async def list_cases(
     return await find_cases(db, operator, filters)
 
 
-@router.post("/cases/{id}/request-operator", response_model=RequestOperatorResult)
+@router.post(
+    "/cases/{id}/request-operator",
+    responses={code: {"model": AccountError} for code in (401, 403, 404, 409, 422)},
+)
+@private_validation("Invalid operator request")
 async def request_operator(
-    id: int,
+    id: Annotated[int, Path(gt=0, lt=2**63)],
     db: SessionDep,
     user: PassengerDep,
-    idempotency_key: UUID = Header(alias="Idempotency-Key"),  # noqa: B008
-) -> dict:
-    return await request_operator_service(db, id, user, idempotency_key)
+    response: Response,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    body: HandoffBody | None = None,
+) -> RequestOperatorResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await request_operator_service(db, id, user, idempotency_key, body)
 
 
 @router.post(
