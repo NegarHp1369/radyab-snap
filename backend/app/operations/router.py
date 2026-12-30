@@ -2,8 +2,9 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Path, Query, Response
+from pydantic import BaseModel
 
-from app.accounts.dependencies import OperatorDep
+from app.accounts.dependencies import OperatorDep, PassengerDep
 from app.accounts.schemas import AccountError
 from app.db import SessionDep
 from app.errors import private_validation
@@ -13,8 +14,14 @@ from .accept import INVALID_INPUT, AcceptBody, AcceptError, AcceptResult
 from .accept import accept_case as claim_case
 from .schemas import CaseFilters, CaseSummary
 from .service import find_cases
+from .service import request_operator as request_operator_service
 
 router = APIRouter(tags=["Operator queue & notes"])
+
+
+class RequestOperatorResult(BaseModel):
+    case_id: int
+    status: str
 
 
 @router.get("/cases", responses={401: {"model": AccountError}, 403: {"model": AccountError}})
@@ -28,9 +35,14 @@ async def list_cases(
     return await find_cases(db, operator, filters)
 
 
-@router.post("/cases/{id}/request-operator", status_code=501)
-async def request_operator(id: int) -> Pending:
-    return Pending()
+@router.post("/cases/{id}/request-operator", response_model=RequestOperatorResult)
+async def request_operator(
+    id: int,
+    db: SessionDep,
+    user: PassengerDep,
+    idempotency_key: UUID = Header(alias="Idempotency-Key"),  # noqa: B008
+) -> dict:
+    return await request_operator_service(db, id, user, idempotency_key)
 
 
 @router.post(
