@@ -1,13 +1,17 @@
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, Query, Response
 from pydantic import BaseModel
 
 from app.accounts.dependencies import OperatorDep, PassengerDep
+from app.accounts.schemas import AccountError
 from app.db import SessionDep
 from app.pending import Pending
 
+from .schemas import CaseFilters, CaseSummary
 from .service import accept_case as accept_case_service
+from .service import find_cases
 from .service import request_operator as request_operator_service
 
 router = APIRouter(tags=["Operator queue & notes"])
@@ -24,11 +28,15 @@ class AcceptCaseResult(BaseModel):
     operator_id: int
 
 
-@router.get("/cases", status_code=501)
+@router.get("/cases", responses={401: {"model": AccountError}, 403: {"model": AccountError}})
 async def list_cases(
-    status: str | None = None, mine: bool = False, q: str | None = None
-) -> Pending:
-    return Pending()
+    filters: Annotated[CaseFilters, Query()],
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+) -> list[CaseSummary]:
+    response.headers["Cache-Control"] = "no-store"
+    return await find_cases(db, operator, filters)
 
 
 @router.post("/cases/{id}/request-operator", response_model=RequestOperatorResult)
