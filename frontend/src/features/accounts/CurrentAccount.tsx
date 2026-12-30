@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
 import { DriverReportPage } from "../items/DriverReportPage";
+import { InternalNotes } from "../operations/InternalNotes";
 import { OperatorPanel } from "../operations/OperatorPanel";
 import { DraftContext, type DraftStore } from "./drafts";
 import type { Session } from "./Login";
@@ -141,6 +142,9 @@ export function CurrentAccount({
                 token={session.access_token}
                 sessionSignal={sessionSignal}
                 onReauthenticate={onReauthenticate}
+                renderSelectedCase={(selectedId) => (
+                  <InternalNotes caseId={selectedId} session={session} />
+                )}
               />
             </>
           ) : (
