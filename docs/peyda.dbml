@@ -128,6 +128,15 @@ Table users {
   '''
 }
 
+Table revoked_sessions {
+  jti uuid [pk, not null, note: 'شناسهٔ یکتای توکن باطل‌شده']
+  expires_at timestamptz [not null, note: 'پایان اعتبار اولیهٔ توکن']
+  indexes {
+    expires_at
+  }
+  Note: 'جدول داخلی خروج از نشست. توکن خام ذخیره نمی‌شود. هنگام خروج موفق، ردیف‌های منقضی حذف می‌شوند.'
+}
+
 Table internal_notes {
   id bigint [pk, increment, not null, note: 'شناسهٔ یادداشت']
   case_id bigint [not null, note: 'پروندهٔ مرتبط']

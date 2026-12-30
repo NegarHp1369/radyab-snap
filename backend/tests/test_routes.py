@@ -3,34 +3,69 @@
 import re
 from pathlib import Path
 
-from fastapi.routing import APIRoute
+import pytest
+from fastapi import APIRouter, FastAPI
+from fastapi.routing import APIRoute, iter_route_contexts
 from httpx import ASGITransport, AsyncClient
 
-from app.main import BUSINESS_ROUTERS, create_app
+from app.main import API_PREFIX, create_app
 from app.pending import Pending
 from app.settings import Settings
 
 CONTRACT = Path(__file__).resolve().parents[2] / "docs" / "contracts.md"
 
 
-def test_no_feature_shadows_another_handler():
+def assert_api_routes(app: FastAPI) -> None:
     # OpenAPI keeps just one operation for a duplicate method/path pair.
-    seen = {("GET", "/health"), ("GET", "/ready")}
-    for router in BUSINESS_ROUTERS:
-        for route in router.routes:
-            if not isinstance(route, APIRoute):
-                continue
-            for method in route.methods:
-                # /cases/{id} and /cases/{case_id} match the same URL.
-                key = (method, re.sub(r"{\w+}", "{}", route.path))
-                assert key not in seen, key
-                seen.add(key)
-            assert (route.response_model is Pending) == (route.status_code == 501), route.path
+    seen: dict[tuple[str, str], str] = {}
+    for context in iter_route_contexts(app.routes):
+        route = context.route
+        if not isinstance(route, APIRoute) or not context.path.startswith(f"{API_PREFIX}/"):
+            continue
+        # /cases/{id} and /cases/{case_id} match the same URL.
+        path = re.sub(r"{\w+(?=[:}])", "{", context.path)
+        for method in route.methods:
+            key = (method, path)
+            assert key not in seen, f"duplicate {method}: {seen[key]} and {context.path}"
+            seen[key] = context.path
+        assert (route.response_model is Pending) == (route.status_code == 501), context.path
+
+
+def test_no_feature_shadows_another_handler(tmp_path: Path) -> None:
+    app = create_app(Settings(_env_file=None, preview_only=False), tmp_path)
+    assert_api_routes(app)
+
+
+def test_duplicate_inside_nested_router_is_detected() -> None:
+    parent = APIRouter()
+    child = APIRouter(prefix="/cases")
+
+    @child.get("/{id}")
+    def first(id: int) -> int:
+        return id
+
+    @parent.get("/cases/{case_id}")
+    def second(case_id: int) -> int:
+        return case_id
+
+    parent.include_router(child)
+    app = FastAPI()
+    app.include_router(parent, prefix=API_PREFIX)
+    with pytest.raises(AssertionError, match="duplicate GET"):
+        assert_api_routes(app)
+
+
+async def test_other_routes_keep_fastapi_validation_errors(tmp_path: Path) -> None:
+    app = create_app(Settings(_env_file=None, preview_only=False), tmp_path)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/cases/not-an-integer")
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["path", "id"]
 
 
 def test_api_matches_the_team_contract(tmp_path):
     app = create_app(Settings(_env_file=None), tmp_path)
-    rows = re.findall(r"^\| `([A-Z]+) (/[^`]+)` \|", CONTRACT.read_text(), re.M)
+    rows = re.findall(r"^\| `([A-Z]+) (/[^`]+)` \|", CONTRACT.read_text(encoding="utf-8"), re.M)
     expected = {(method, "/api/v1" + path) for method, path in rows}
     assert len(rows) == len(expected)
     actual = {

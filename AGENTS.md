@@ -6,6 +6,14 @@ developer the HTTP method, path, allowed role and one failure to test first.
 Use docs/peyda.dbml and the existing migration for the data model. Tell the owner
 if their ticket conflicts with an agreed contract before changing that contract.
 
+## Project references
+
+In each session, consult the relevant sources as needed for the current ticket:
+
+- [Project brief](docs/project-1-description.pdf) for requirements and user flows.
+- [Database ERD](docs/Peyda-ERD.zip) for diagrams of tables and relationships.
+- [Task plan](docs/Tasks.pdf) for owners, priorities, dependencies and acceptance criteria.
+
 ## One ticket at a time
 
 - Start from an up-to-date main on feat/<ticket>-<slug>, fix/... or chore/...
@@ -21,6 +29,26 @@ if their ticket conflicts with an agreed contract before changing that contract.
   Only a different human may approve a PR. Do not invent results, identity or data.
 - Keep secrets out of prompts, commits, examples, browser bundles, logs and PRs.
   Use synthetic data. Never run a test, seed, reset or downgrade against a live DB.
+
+## FastAPI patterns
+
+- Consult the FastAPI skill from the installed backend environment when working
+  on API code. Match features to the FastAPI version locked in backend/uv.lock.
+- Keep `app.main:app` and `create_app()` for configuration, preview and test
+  isolation. Register shared exception handlers through
+  [app/errors.py](backend/app/errors.py). Keep feature-specific decisions in
+  the feature router or service.
+- Reuse `SessionDep` from [app/db.py](backend/app/db.py) and typed
+  `Annotated[..., Depends(...)]` aliases. Await async I/O and offload blocking
+  work such as password verification to a worker thread.
+- Declare Pydantic input and explicit output types. Document custom error
+  bodies in `responses`. For credentials, put `@private_validation(detail)`
+  directly above the handler under the route decorator. Use a fixed public
+  message and test that the 422 response never echoes submitted values.
+- Check effective paths with `iter_route_contexts(app.routes)`, including
+  nested router prefixes. OpenAPI can hide duplicate operations. Run
+  [route tests](backend/tests/test_routes.py) and verify that unknown API
+  paths still return 404 and preview exposes no business routes.
 
 ## Shared conventions
 

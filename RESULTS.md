@@ -14,6 +14,41 @@
 
 اجرای محلی از پایتون ۳٫۱۲، Node.js نسخهٔ ۲۴ و PostgreSQL مستقل در محیط موقت استفاده کرد. نتیجهٔ اجرای کانتینر را در [گردش‌کار گیت‌هاب](https://github.com/NegarHp1369/radyab-snap/actions/workflows/ci.yml) برای همان کامیت ببینید. تست‌های انتشار به سرور واقعی وصل نمی‌شوند.
 
+## TECH-02
+
+در ۲۰۲۶/۱۲/۲۹ مایگریشن [درخواست ادغام ۴۹](https://github.com/NegarHp1369/radyab-snap/pull/49) را روی PostgreSQL 18.7 موقت و خالی بررسی کردیم. فایل مایگریشن و [DBML](docs/peyda.dbml) نسبت به کامیت ادغام `ff0e505` تغییر نکرده‌اند. [مسئول هر جدول](docs/team.md#table-owners) در راهنمای تیم ثبت شده است.
+
+| بررسی | نتیجهٔ اجرا |
+|---|---|
+| قبل و بعد از ارتقا | صفر جدول در `public` پیش از اجرا، سپس ۱۲ جدول برنامه و `alembic_version` |
+| `alembic heads` و `alembic current` پس از ارتقا | تنها یک head با شناسهٔ `17b69036388f` و نسخهٔ جاری برابر با آن |
+| `alembic check` | هیچ تغییر جدیدی بین مدل‌های SQLAlchemy و دیتابیس تشخیص داده نشد. |
+| مقایسهٔ مستقل DBML با کاتالوگ PostgreSQL | نام، نوع و امکان خالی بودن ۱۰۶ ستون و دو سمت ۲۷ کلید خارجی با حذف محدودشده مطابقت داشتند. |
+| [تست‌های دیتابیس](backend/tests/test_database.py) | ۳ تست موفق، شامل وجود جدول‌ها و چهار ایندکس یکتا و رد رزرو دوم برای وسیلهٔ رزروشده یا تحویل‌شده |
+
+برای تکرار آزمون ارتقا از ریشه در PowerShell با Docker و uv، یک نمونهٔ تازه از سرویس تست بسازید. اگر نام کانتینر یا پورت در حال استفاده است، ابتدا نام یا پورت آزاد دیگری را در همهٔ دستورها جایگزین کنید.
+
+```powershell
+docker compose run --rm -d --name radyab-tech02-test -p 127.0.0.1:35434:5432 test-db
+docker exec radyab-tech02-test pg_isready -U radyab -d radyab_test
+```
+
+بعد از اعلام آمادگی، در همان مسیر اجرا کنید. خروجی شمارش اول باید صفر باشد. نشانی تست را فقط در یک پنجرهٔ تازهٔ PowerShell تنظیم کنید و پس از پایان آن را ببندید.
+
+```powershell
+docker exec radyab-tech02-test psql -U radyab -d radyab_test -c "SELECT count(*) FROM pg_tables WHERE schemaname='public'"
+cd backend
+$env:TEST_DATABASE_URL = "postgresql://radyab:radyab@127.0.0.1:35434/radyab_test"
+$env:DATABASE_URL = $env:TEST_DATABASE_URL
+uv run --locked alembic heads
+uv run --locked python check.py tests/test_database.py
+uv run --locked alembic current
+docker exec radyab-tech02-test psql -U radyab -d radyab_test -c "\dt public.*"
+docker stop radyab-tech02-test
+```
+
+برنامهٔ `check.py` ابتدا محلی بودن نشانی و پسوند `_test` را بررسی می‌کند، سپس `upgrade head`، `alembic check` و تست‌ها را به‌ترتیب اجرا می‌کند. در صورت شکست هر مرحله، مراحل بعدی اجرا نمی‌شوند. تست‌های رزرو در پایان تراکنش خود را برمی‌گردانند. مقایسهٔ مستقل DBML جزو این سه تست نیست.
+
 ## آزمون‌های محصول که تیم باید اضافه کند
 
 برای هر ردیف، نام تست، دستور بازتولید، شناسهٔ کامیت و نتیجهٔ واقعی را ثبت کنید. آزمون‌های بک‌اند را با pytest از مسیر HTTP اجرا کنید و نتیجه را با اتصال مستقل در دیتابیس بخوانید. فقط پاسخ مدل در پایتون شبیه‌سازی شود. در آزمون رقابت، درخواست دوم باید قبل از پاسخ اول ارسال شود.

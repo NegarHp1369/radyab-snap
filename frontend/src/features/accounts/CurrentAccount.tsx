@@ -1,0 +1,90 @@
+import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { ApiError, apiJson } from "../../api/client";
+import { apiPaths } from "../../api/paths";
+import { DraftContext, type DraftStore } from "./drafts";
+import type { Session } from "./Login";
+import { TripList } from "./TripList";
+
+type Props = {
+  drafts: DraftStore;
+  children?: ReactNode;
+  session: Session;
+  sessionSignal: AbortSignal;
+  onReauthenticate: () => void;
+};
+
+export function CurrentAccount({
+  drafts,
+  children,
+  session,
+  sessionSignal,
+  onReauthenticate,
+}: Props) {
+  const identity = useQuery({
+    queryKey: [session.user.id, apiPaths.me],
+    queryFn: ({ signal }) =>
+      apiJson<Session["user"]>(apiPaths.me, {
+        token: session.access_token,
+        signal: AbortSignal.any([signal, sessionSignal]),
+      }),
+    gcTime: 0,
+    networkMode: "always",
+  });
+
+  if (identity.isPending) {
+    return <p role="status">در حال بررسی حساب…</p>;
+  }
+  if (identity.isError || identity.data.id !== session.user.id) {
+    const invalidSession =
+      !identity.isError ||
+      (identity.error instanceof ApiError && identity.error.status === 401);
+    return (
+      <div>
+        <p role="alert">
+          {invalidSession
+            ? "نشست شما معتبر نیست. دوباره وارد شوید."
+            : "دریافت اطلاعات حساب انجام نشد."}
+        </p>
+        <button
+          type="button"
+          className="mt-4 rounded-xl bg-emerald-800 px-5 py-3 text-white"
+          onClick={
+            invalidSession ? onReauthenticate : () => void identity.refetch()
+          }
+        >
+          {invalidSession ? "ورود دوباره" : "تلاش دوباره"}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <h1 className="text-2xl font-bold">
+        {identity.data.display_name}، خوش آمدید
+      </h1>
+      <p className="mt-3 text-emerald-800">
+        {identity.data.role === "operator" ? "کارشناس پشتیبانی" : "مسافر"}
+      </p>
+      {identity.data.role === "passenger" && (
+        <TripList
+          key={identity.data.id}
+          accountId={identity.data.id}
+          token={session.access_token}
+          sessionSignal={sessionSignal}
+          onReauthenticate={onReauthenticate}
+        />
+      )}
+      <DraftContext.Provider
+        value={{
+          store: drafts,
+          user: identity.data,
+          signal: sessionSignal,
+          reauthenticate: onReauthenticate,
+        }}
+      >
+        {children}
+      </DraftContext.Provider>
+    </div>
+  );
+}

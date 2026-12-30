@@ -1,5 +1,7 @@
+import os
 import re
 import secrets
+import stat
 from pathlib import Path
 from uuid import uuid4
 
@@ -33,7 +35,7 @@ VIEWS = {
 def test_account_file_preserves_other_settings_and_keeps_only_hashes(tmp_path, monkeypatch):
     monkeypatch.delenv("ADMIN_ACCOUNTS", raising=False)
     env = tmp_path / ".env"
-    env.write_text("LLM_MODE=mock\nADMIN_ACCOUNTS='{}'\n")
+    env.write_text("LLM_MODE=mock\nADMIN_ACCOUNTS='{}'\n", encoding="utf-8")
     password = secrets.token_urlsafe(24)
     save_account(env, "alpha", password)
     save_account(env, "beta", secrets.token_urlsafe(24))
@@ -41,9 +43,15 @@ def test_account_file_preserves_other_settings_and_keeps_only_hashes(tmp_path, m
     config = Settings(_env_file=env)
     assert set(config.admin_accounts) == {"alpha"}
     assert PasswordHasher().verify(config.admin_accounts["alpha"].get_secret_value(), password)
-    assert password not in env.read_text()
-    assert "LLM_MODE=mock" in env.read_text()
-    assert env.stat().st_mode & 0o777 == 0o600
+    content = env.read_text(encoding="utf-8")
+    assert password not in content
+    assert "LLM_MODE=mock" in content
+    info = env.stat()
+    if os.name == "nt":
+        # Windows chmod controls the read-only attribute, not the file's ACL.
+        assert not (info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    else:
+        assert stat.S_IMODE(info.st_mode) == 0o600
 
 
 def test_public_http_origin_is_not_allowed(credentials, tmp_path):
@@ -179,6 +187,7 @@ async def test_lists_and_direct_write_routes_are_guarded(panel, credentials):
         path = f"/admin/{view}"
         listing = await client.get(path + "/list")
         assert listing.status_code == 200, view
+        assert "revoked_sessions" not in listing.text
         assert (await client.get(path + "/export/csv")).status_code == 403
         assert path + "/create" in listing.text
         assert (await client.post(path + "/create", data={"save": "Save"})).status_code == 403

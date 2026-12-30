@@ -6,9 +6,9 @@ export const apiPaths = {
   health: `${apiBase}/health`,
   ready: `${apiBase}/ready`,
   login: `${apiBase}/auth/login`,
-  logout: `${apiBase}/auth/logout`,
-  me: `${apiBase}/me`,
-  trips: `${apiBase}/trips`,
+  logout: `${apiBase}/auth/logout`, // POST with only the current bearer token.
+  me: `${apiBase}/me`, // The bearer token identifies the account. No user ID in the URL.
+  trips: `${apiBase}/trips`, // GET for the current passenger, without a passenger_id filter.
 
   cases: `${apiBase}/cases`,
   caseDetail,
