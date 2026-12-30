@@ -1,3 +1,5 @@
+import { fireEvent } from "@testing-library/react";
+import { createDraftStore, DraftContext } from "../accounts/drafts";
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -45,4 +47,44 @@ it("loads public history and assignee again after remount", async () => {
       .fill(["/api/v1/cases/9", "/api/v1/cases/9/messages?after=0"])
       .flat(),
   );
+});
+
+it("sends on Enter only and reuses the draft ID after failure", async () => {
+  const sent: string[] = [];
+  vi.stubGlobal("fetch", async (path: string, options: RequestInit) => {
+    if (options.method === "POST") {
+      sent.push(String(options.body));
+      return sent.length === 1
+        ? Response.json({ detail: "offline" }, { status: 503 })
+        : Response.json({ ...message, sender: "passenger" });
+    }
+    return Response.json(path.includes("messages") ? [] : detail);
+  });
+  render(
+    <DraftContext.Provider
+      value={{
+        user: { id: 2, role: "passenger", display_name: "ندا" },
+        signal: props.sessionSignal,
+        store: createDraftStore(),
+        reauthenticate: vi.fn(),
+      }}
+    >
+      <PassengerChat {...props} />
+    </DraftContext.Provider>,
+    { wrapper: ApiProvider },
+  );
+  const input = await screen.findByRole("textbox");
+  fireEvent.change(input, { target: { value: "کلید" } });
+  expect(fireEvent.keyDown(input, { key: "Enter", shiftKey: true })).toBe(true);
+  expect(sent).toHaveLength(0);
+  fireEvent.keyDown(input, { key: "Enter" });
+  await screen.findByRole("alert");
+  fireEvent.keyDown(input, { key: "Enter" });
+  await vi.waitFor(() => expect((input as HTMLTextAreaElement).value).toBe(""));
+  expect(sent).toHaveLength(2);
+  expect(sent[0]).toBe(sent[1]);
+  expect(JSON.parse(sent[0])).toEqual({
+    body: "کلید",
+    client_message_id: expect.any(String),
+  });
 });

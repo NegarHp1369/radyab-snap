@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
+import { DraftComposer } from "../accounts/DraftComposer";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiJson, ApiError } from "../../api/client";
 import { apiPaths } from "../../api/paths";
 import type { ChatAccess } from "./OpenReport";
@@ -72,6 +73,12 @@ export function PassengerChat({
     gcTime: 0,
     refetchInterval: 3000,
   });
+  const cache = useQueryClient();
+  function refresh() {
+    if (sessionSignal.aborted) return;
+    for (const path of [messagesPath, detailPath])
+      void cache.invalidateQueries({ queryKey: [accountId, path] });
+  }
   const error = detail.error ?? history.error;
   const expired = error instanceof ApiError && error.status === 401;
   const info = detail.data;
@@ -143,6 +150,21 @@ export function PassengerChat({
               </li>
             ))}
           </ol>
+          {info.status !== "closed" && (
+            <DraftComposer
+              caseId={caseId}
+              kind="message"
+              onSend={async ({ text, clientId, signal }) => {
+                await apiJson<Message>(messagesPath, {
+                  method: "POST",
+                  token,
+                  signal,
+                  body: { body: text.trim(), client_message_id: clientId },
+                });
+                refresh();
+              }}
+            />
+          )}
         </>
       )}
     </section>
