@@ -5,12 +5,13 @@ from uuid import UUID, uuid4
 
 import sqlalchemy as sa
 from fastapi import HTTPException
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.schemas import Identity
 from app.models import AIRequest, Case, CaseEvent, Message, Trip, User
 
-from .schemas import ChatInput, MessageResult, OpenCase, OpenedCase
+from .schemas import ChatInput, MessageResult, OpenCase, OpenedCase, RetryResult
 
 
 async def _authorized_case(db: AsyncSession, case_id: int, user: Identity, *, write: bool = False):
@@ -38,6 +39,18 @@ async def _authorized_case(db: AsyncSession, case_id: int, user: Identity, *, wr
     return case, operator_id, operator_name
 
 
+RETRYABLE = {"interrupted", "failed", "cancelled"}
+
+
+async def _latest_reply(db: AsyncSession, case_id: int) -> AIRequest | None:
+    return await db.scalar(
+        sa.select(AIRequest)
+        .where(AIRequest.case_id == case_id, AIRequest.purpose == "chat")
+        .order_by(AIRequest.id.desc())
+        .limit(1)
+    )
+
+
 async def get_case_detail(db: AsyncSession, case_id: int, user: Identity) -> dict:
     case, operator_id, operator_name = await _authorized_case(db, case_id, user)
 
@@ -47,7 +60,10 @@ async def get_case_detail(db: AsyncSession, case_id: int, user: Identity) -> dic
         else None
     )
 
+    job = await _latest_reply(db, case.id) if case.status == "ai_active" else None
     return {
+        "retry_message_id": job.trigger_message_id if job and job.status in RETRYABLE else None,
+        "reply_request_id": job.request_id if job else None,
         "case_id": case.id,
         "tracking_code": case.tracking_code,
         "kind": case.kind,
@@ -175,19 +191,24 @@ async def queue_reply(
     )
     if active is not None:
         raise HTTPException(409, "Reply already pending")
-    job = AIRequest(
-        case_id=case.id,
-        trigger_message_id=message_id,
-        request_id=key,
-        purpose="chat",
-        attempt_no=attempt,
-        source_chat_version=case.chat_version,
-        status="queued",
-        model_name="pending",
-        input_tokens=0,
+    job = await db.scalar(
+        insert(AIRequest)
+        .values(
+            case_id=case.id,
+            trigger_message_id=message_id,
+            request_id=key,
+            purpose="chat",
+            attempt_no=attempt,
+            source_chat_version=case.chat_version,
+            status="queued",
+            model_name="pending",
+            input_tokens=0,
+        )
+        .on_conflict_do_nothing(index_elements=[AIRequest.request_id])
+        .returning(AIRequest)
     )
-    db.add(job)
-    await db.flush()
+    if job is None:
+        raise HTTPException(409, "Request ID conflict")
     return job
 
 
@@ -211,3 +232,41 @@ async def post_message(
             raise HTTPException(409, "Case is not writable")
         message = await append_human_message(db, case, user, payload)
         return MessageResult.model_validate(message, from_attributes=True)
+
+
+async def retry_message(
+    db: AsyncSession, case_id: int, message_id: int, user: Identity, key: UUID
+) -> RetryResult:
+    async with db.begin():
+        case, _, _ = await _authorized_case(db, case_id, user, write=True)
+        original = await db.scalar(
+            sa.select(Message.id).where(
+                Message.case_id == case_id,
+                Message.id == message_id,
+                Message.author_id == user.id,
+                Message.sender == "passenger",
+            )
+        )
+        if original is None:
+            raise HTTPException(404, "Message not found")
+        existing = await db.scalar(sa.select(AIRequest).where(AIRequest.request_id == key))
+        if existing:
+            if (
+                existing.case_id != case_id
+                or existing.trigger_message_id != message_id
+                or existing.attempt_no <= 1
+            ):
+                raise HTTPException(409, "Request ID conflict")
+            return RetryResult(
+                request_id=key, message_id=message_id, attempt_no=existing.attempt_no
+            )
+        latest = await _latest_reply(db, case.id)
+        if (
+            case.status != "ai_active"
+            or latest is None
+            or latest.trigger_message_id != message_id
+            or latest.status not in RETRYABLE
+        ):
+            raise HTTPException(409, "Reply cannot be retried")
+        job = await queue_reply(db, case, message_id, latest.attempt_no + 1, key)
+        return RetryResult(request_id=key, message_id=message_id, attempt_no=job.attempt_no)

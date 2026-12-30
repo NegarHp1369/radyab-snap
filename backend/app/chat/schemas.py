@@ -7,6 +7,8 @@ from app.accounts.schemas import Identity
 
 
 class CaseDetailResult(BaseModel):
+    retry_message_id: int | None = None
+    reply_request_id: UUID | None = None
     case_id: int
     tracking_code: str
     kind: str
@@ -44,3 +46,13 @@ class OpenedCase(BaseModel):
     tracking_code: str
     version: int = 1
     chat_version: int = 1
+
+
+class RetryResult(BaseModel):
+    request_id: UUID
+    attempt_no: int
+    message_id: int
+
+
+class RetryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")

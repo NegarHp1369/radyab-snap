@@ -1,4 +1,4 @@
-import { RequestOperator } from "./RequestOperator";
+import { ChatAction } from "./ChatAction";
 import { DraftComposer } from "../accounts/DraftComposer";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiJson, ApiError } from "../../api/client";
@@ -26,6 +26,8 @@ const delivery = {
   failed: "ناموفق",
 };
 type Detail = {
+  retry_message_id: number | null;
+  reply_request_id: string | null;
   case_id: number;
   tracking_code: string;
   version: number;
@@ -151,8 +153,19 @@ export function PassengerChat({
               </li>
             ))}
           </ol>
+          {info.status === "ai_active" && info.retry_message_id && (
+            <ChatAction
+              key={info.reply_request_id}
+              caseId={caseId}
+              retryMessageId={info.retry_message_id}
+              token={token}
+              signal={sessionSignal}
+              onReauthenticate={onReauthenticate}
+              refresh={refresh}
+            />
+          )}
           {info.status === "ai_active" && (
-            <RequestOperator
+            <ChatAction
               caseId={caseId}
               token={token}
               signal={sessionSignal}

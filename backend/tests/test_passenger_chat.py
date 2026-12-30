@@ -232,3 +232,49 @@ async def test_concurrent_handoffs_on_different_trips_share_only_one_key(chat):
                 if r.status_code == 200
                 else ("ai_active", 1, "queued")
             )
+
+
+@pytest.mark.parametrize("state", ["interrupted", "cancelled", "failed", "succeeded"])
+async def test_retry_attaches_one_new_attempt_to_original_message(chat, state):
+    client, sessions, trip, tokens = chat
+    case_id = (await client.post("cases", json=report(trip))).json()["case_id"]
+    path = f"cases/{case_id}"
+    message = (await client.get(path + "/messages")).json()[0]
+    url = f"{path}/messages/{message['id']}/retry"
+    key = str(uuid4())
+    headers = {"Idempotency-Key": key}
+    assert (await client.post(url, headers=headers)).status_code == 409
+    async with sessions.begin() as db:
+        job = await db.scalar(select(AIRequest).where(AIRequest.case_id == case_id))
+        job.status = state
+        job.started_at = job.finished_at = datetime.now(UTC)
+    assert (
+        await client.post(url, headers={**headers, "Authorization": tokens[1]})
+    ).status_code == 404
+    assert (
+        await client.post(url, headers={**headers, "Authorization": tokens[2]})
+    ).status_code == 403
+    detail = (await client.get(path)).json()
+    if state == "succeeded":
+        assert detail["retry_message_id"] is None
+        assert (await client.post(url, headers=headers)).status_code == 409
+        return
+    assert detail["retry_message_id"] == message["id"]
+    first, again = await asyncio.gather(*(client.post(url, headers=headers) for _ in range(2)))
+    assert first.status_code == again.status_code == 202
+    assert (
+        first.json()
+        == again.json()
+        == {"request_id": key, "attempt_no": 2, "message_id": message["id"]}
+    )
+    assert (await client.get(path + "/messages")).json() == [message]
+    assert (await client.get(path)).json()["retry_message_id"] is None
+    async with sessions() as db:
+        jobs = list(
+            await db.scalars(
+                select(AIRequest).where(AIRequest.case_id == case_id).order_by(AIRequest.id)
+            )
+        )
+        assert [j.status for j in jobs] == [state, "queued"]
+        assert all(j.trigger_message_id == message["id"] for j in jobs)
+        assert (await db.get(Case, case_id)).chat_version == 1

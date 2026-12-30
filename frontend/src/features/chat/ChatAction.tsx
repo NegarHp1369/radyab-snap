@@ -5,12 +5,14 @@ import { apiPaths } from "../../api/paths";
 
 type Props = {
   caseId: number;
+  retryMessageId?: number;
   token: string;
   signal: AbortSignal;
   onReauthenticate: () => void;
   refresh: () => void;
 };
-export function RequestOperator({
+export function ChatAction({
+  retryMessageId,
   caseId,
   token,
   signal,
@@ -20,11 +22,23 @@ export function RequestOperator({
   const [key] = useState(() => crypto.randomUUID());
   const request = useMutation({
     gcTime: 0,
-    mutationFn: () =>
-      apiJson<{ case_id: number; status: "waiting" }>(
+    mutationFn: async () => {
+      if (retryMessageId !== undefined)
+        return apiJson<{
+          message_id: number;
+          attempt_no: number;
+          request_id: string;
+        }>(apiPaths.retryReply(caseId, retryMessageId), {
+          method: "POST",
+          token,
+          signal,
+          idempotencyKey: key,
+        });
+      return apiJson<{ case_id: number; status: "waiting" }>(
         apiPaths.requestOperator(caseId),
         { method: "POST", token, signal, idempotencyKey: key },
-      ),
+      );
+    },
     onSuccess: refresh,
     onError: (error) => {
       if (signal.aborted) return;
@@ -40,7 +54,11 @@ export function RequestOperator({
         disabled={request.isPending || request.isSuccess}
         onClick={() => request.mutate()}
       >
-        {request.isPending ? "در حال ارسال درخواست…" : "درخواست کارشناس"}
+        {request.isPending
+          ? "در حال ارسال درخواست…"
+          : retryMessageId
+            ? "تلاش دوباره برای دریافت پاسخ"
+            : "درخواست کارشناس"}
       </button>
       {request.isError && (
         <p role="alert">

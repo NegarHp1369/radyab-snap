@@ -7,10 +7,17 @@ from app.accounts.dependencies import CurrentUserDep, PassengerDep
 from app.accounts.schemas import AccountError
 from app.db import SessionDep
 from app.errors import private_validation
-from app.pending import Pending
 
-from .schemas import CaseDetailResult, ChatInput, MessageResult, OpenCase, OpenedCase
-from .service import get_case_detail, list_case_messages, open_case, post_message
+from .schemas import (
+    CaseDetailResult,
+    ChatInput,
+    MessageResult,
+    OpenCase,
+    OpenedCase,
+    RetryInput,
+    RetryResult,
+)
+from .service import get_case_detail, list_case_messages, open_case, post_message, retry_message
 
 router = APIRouter(tags=["Cases & messages"])
 
@@ -70,6 +77,16 @@ async def send_message(
     return await post_message(db, id, user, payload)
 
 
-@router.post("/cases/{id}/messages/{message_id}/retry", status_code=501)
-async def retry_reply(id: int, message_id: int) -> Pending:
-    return Pending()
+@router.post("/cases/{id}/messages/{message_id}/retry", status_code=202, responses=ERRORS)
+@private_validation(INVALID)
+async def retry_reply(
+    id: Annotated[int, Path(gt=0, lt=2**63)],
+    message_id: Annotated[int, Path(gt=0, lt=2**63)],
+    key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    user: PassengerDep,
+    db: SessionDep,
+    response: Response,
+    body: RetryInput | None = None,
+) -> RetryResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await retry_message(db, id, message_id, user, key)

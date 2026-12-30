@@ -117,3 +117,39 @@ it("keeps the handoff key on retry and follows the server's latest assignment", 
   expect(keys[1]).toBe(keys[0]);
   expect(screen.queryByRole("button", { name: "درخواست کارشناس" })).toBeNull();
 });
+
+it("retries the interrupted reply without posting a passenger message", async () => {
+  const posts: string[] = [];
+  vi.stubGlobal("fetch", async (path: string, options: RequestInit) => {
+    if (options.method === "POST") {
+      posts.push(path);
+      return Response.json(
+        {
+          message_id: 11,
+          attempt_no: 2,
+          request_id: new Headers(options.headers).get("Idempotency-Key"),
+        },
+        { status: 202 },
+      );
+    }
+    return Response.json(
+      path.includes("/messages")
+        ? [message]
+        : {
+            ...detail,
+            status: "ai_active",
+            operator: null,
+            reply_request_id: "one",
+            retry_message_id: posts.length ? null : 11,
+          },
+    );
+  });
+  render(<PassengerChat {...props} />, { wrapper: ApiProvider });
+  const name = "تلاش دوباره برای دریافت پاسخ";
+  fireEvent.click(await screen.findByRole("button", { name }));
+  await vi.waitFor(() =>
+    expect(screen.queryByRole("button", { name })).toBeNull(),
+  );
+  expect(posts).toEqual(["/api/v1/cases/9/messages/11/retry"]);
+  expect(screen.getByText("متن ناقص")).toBeTruthy();
+});
