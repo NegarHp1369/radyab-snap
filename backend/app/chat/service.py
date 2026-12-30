@@ -42,7 +42,9 @@ async def get_case_detail(db: AsyncSession, case_id: int, user: Identity) -> dic
     case, operator_id, operator_name = await _authorized_case(db, case_id, user)
 
     operator = (
-        {"id": operator_id, "display_name": operator_name} if operator_id is not None else None
+        {"id": operator_id, "display_name": operator_name, "role": "operator"}
+        if operator_id is not None
+        else None
     )
 
     return {

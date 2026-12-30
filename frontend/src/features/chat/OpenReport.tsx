@@ -23,7 +23,8 @@ export function OpenReport({
   sessionSignal,
   onReauthenticate,
   tripId,
-}: ChatAccess & { tripId: number }) {
+  onOpen,
+}: ChatAccess & { tripId: number; onOpen?: (id: number) => void }) {
   const [key, setKey] = useState(() => crypto.randomUUID());
   const cache = useQueryClient();
   const create = useMutation({
@@ -58,6 +59,15 @@ export function OpenReport({
     return (
       <p role="status" className="mt-4 rounded-xl bg-emerald-50 p-4">
         گزارش ثبت شد. کد پیگیری <bdi>{create.data.tracking_code}</bdi>
+        {onOpen && (
+          <button
+            type="button"
+            className="mt-3 block font-bold text-emerald-900 underline"
+            onClick={() => onOpen(create.data.case_id)}
+          >
+            مشاهدهٔ گفت‌وگو
+          </button>
+        )}
       </p>
     );
   return (

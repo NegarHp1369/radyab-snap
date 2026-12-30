@@ -9,6 +9,7 @@ const dateTime = new Intl.DateTimeFormat("fa-IR", {
 });
 
 type Props = {
+  onOpen: (id: number) => void;
   accountId: number;
   token: string;
   sessionSignal: AbortSignal;
@@ -16,6 +17,7 @@ type Props = {
 };
 
 export function TripList({
+  onOpen,
   accountId,
   token,
   sessionSignal,
@@ -106,6 +108,7 @@ export function TripList({
       </fieldset>
       {tripId && trips.data.some((trip) => trip.id === tripId) && (
         <OpenReport
+          onOpen={onOpen}
           key={tripId}
           tripId={tripId}
           accountId={accountId}

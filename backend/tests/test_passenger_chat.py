@@ -130,3 +130,27 @@ async def test_message_replay_creates_one_job_even_when_concurrent(chat):
         assert jobs[-1].status == "queued"
         assert jobs[-1].source_chat_version == case.chat_version == 2
         assert len(list(await db.scalars(select(Message).where(Message.case_id == case_id)))) == 2
+
+
+async def test_owner_sees_operator_and_ordered_public_history_after_acceptance(chat):
+    client, _, trip, tokens = chat
+    case_id = (await client.post("cases", json=report(trip))).json()["case_id"]
+    path = f"cases/{case_id}"
+    assert (
+        await client.post(path + "/request-operator", headers={"Idempotency-Key": str(uuid4())})
+    ).status_code == 200
+    auth = {"Authorization": tokens[2], "Idempotency-Key": str(uuid4())}
+    accepted = await client.post(path + "/accept", headers=auth)
+    assert accepted.status_code == 200
+    detail = await client.get(path)
+    assert detail.json()["operator"] == dict(
+        id=accepted.json()["operator_id"], display_name="operator", role="operator"
+    )
+    assert detail.json()["status"] == "in_progress"
+    sent = await client.post(
+        path + "/messages", headers=auth, json={"body": "پاسخ", "client_message_id": str(uuid4())}
+    )
+    assert sent.status_code == 200
+    history = await client.get(path + "/messages?after=0")
+    assert [m["body"] for m in history.json()] == ["کلید", "پاسخ"]
+    assert (await client.get(path + "/messages?after=1")).json() == [sent.json()]
