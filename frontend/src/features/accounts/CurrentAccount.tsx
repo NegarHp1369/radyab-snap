@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
 import { DriverReportPage } from "../items/DriverReportPage";
+import { ItemSearch } from "../items/ItemSearch";
 import { OperatorPanel } from "../operations/OperatorPanel";
 import { DraftContext, type DraftStore } from "./drafts";
 import type { Session } from "./Login";
@@ -10,6 +11,7 @@ import { TripList } from "./TripList";
 
 const DRIVER_REPORTS_PATH = "/driver-reports";
 const CASES_PATH = "/cases";
+const ITEMS_PATH = "/items";
 
 type Props = {
   drafts: DraftStore;
@@ -105,6 +107,22 @@ export function CurrentAccount({
             onReauthenticate={onReauthenticate}
             onBack={() => navigate("/")}
           />
+        ) : pathname === ITEMS_PATH ? (
+          <>
+            <button
+              type="button"
+              className="mt-4 text-emerald-800 underline"
+              onClick={() => navigate("/")}
+            >
+              بازگشت به حساب
+            </button>
+            <ItemSearch
+              accountId={identity.data.id}
+              token={session.access_token}
+              sessionSignal={sessionSignal}
+              onReauthenticate={onReauthenticate}
+            />
+          </>
         ) : pathname === CASES_PATH ? (
           <>
             <button
@@ -136,6 +154,13 @@ export function CurrentAccount({
               className="w-full cursor-pointer rounded-xl bg-emerald-800 px-5 py-3 font-bold text-white hover:bg-emerald-900"
             >
               ثبت گزارش راننده
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate(ITEMS_PATH)}
+              className="w-full cursor-pointer rounded-xl border border-emerald-800 px-5 py-3 font-bold text-emerald-900 hover:bg-emerald-50"
+            >
+              جست‌وجوی وسایل
             </button>
           </div>
         ))}
