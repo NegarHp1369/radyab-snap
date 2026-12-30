@@ -1,24 +1,31 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Header, Path, Response
+from fastapi import APIRouter, Header, Path, Query, Response
 
 from app.accounts.dependencies import OperatorDep
+from app.accounts.schemas import AccountError
 from app.db import SessionDep
 from app.errors import private_validation
 from app.pending import Pending
 
 from .accept import INVALID_INPUT, AcceptBody, AcceptError, AcceptResult
 from .accept import accept_case as claim_case
+from .schemas import CaseFilters, CaseSummary
+from .service import find_cases
 
 router = APIRouter(tags=["Operator queue & notes"])
 
 
-@router.get("/cases", status_code=501)
+@router.get("/cases", responses={401: {"model": AccountError}, 403: {"model": AccountError}})
 async def list_cases(
-    status: str | None = None, mine: bool = False, q: str | None = None
-) -> Pending:
-    return Pending()
+    filters: Annotated[CaseFilters, Query()],
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+) -> list[CaseSummary]:
+    response.headers["Cache-Control"] = "no-store"
+    return await find_cases(db, operator, filters)
 
 
 @router.post("/cases/{id}/request-operator", status_code=501)
