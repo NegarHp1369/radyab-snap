@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { useQuery } from "@tanstack/react-query";
+import {
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -143,6 +147,70 @@ it.each([200, 409])(
     await waitFor(() => expect(relevant).toHaveBeenCalledTimes(4));
     expect(unrelated).not.toHaveBeenCalled();
     expect(screen.queryByRole("button")).toBeNull();
+  },
+);
+
+it.each([200, 409])(
+  "targets filtered and inactive queues without touching Closed on %i",
+  async (status) => {
+    const pending = pendingResponse();
+    vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(pending.promise));
+    const waiting = vi.fn();
+    const mine = vi.fn();
+    const unrelated = vi.fn();
+    let client!: QueryClient;
+    function CaptureClient() {
+      client = useQueryClient();
+      return null;
+    }
+    const inactive = [3, apiPaths.cases, "status=waiting&q=hidden"];
+    const inactiveMine = [
+      3,
+      apiPaths.cases,
+      "status=in_progress&mine=true&q=hidden",
+    ];
+    const inactiveClosed = [3, apiPaths.cases, "status=closed&q=hidden"];
+    render(
+      <>
+        <CaptureClient />
+        <AcceptCaseAction {...props()} />
+        <Watch
+          queryKey={[3, apiPaths.cases, "status=waiting&q=status%3Dclosed"]}
+          onRead={waiting}
+        />
+        <Watch
+          queryKey={[3, apiPaths.cases, "status=in_progress&mine=true&q=C-1"]}
+          onRead={mine}
+        />
+        <Watch
+          queryKey={[3, apiPaths.cases, "q=waiting&status=closed"]}
+          onRead={unrelated}
+        />
+        <Watch
+          queryKey={[4, apiPaths.cases, "status=in_progress&mine=true&q=C-1"]}
+          onRead={unrelated}
+        />
+      </>,
+      { wrapper: ApiProvider },
+    );
+    for (const key of [inactive, inactiveMine, inactiveClosed])
+      client.setQueryData(key, []);
+    accept();
+    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    pending.resolve(
+      status === 200
+        ? accepted()
+        : Response.json({ detail: "Case is no longer available" }, { status }),
+    );
+    await waitFor(() => expect(mine).toHaveBeenCalledOnce());
+    expect(waiting).toHaveBeenCalledOnce();
+    expect(unrelated).not.toHaveBeenCalled();
+    for (const key of [inactive, inactiveMine]) {
+      expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(key)?.fetchStatus).toBe("idle");
+    }
+    expect(client.getQueryState(inactiveClosed)?.isInvalidated).toBe(false);
+    expect(fetch).toHaveBeenCalledOnce();
   },
 );
 
