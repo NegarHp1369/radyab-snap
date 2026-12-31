@@ -81,11 +81,20 @@ class ItemSummary(BaseModel):
     reports: list[ItemReport]
 
 
+class ActiveReservation(BaseModel):
+    """Only the current operator of an in-progress case may see its cancellation target."""
+
+    reservation_id: int
+    case_id: int
+    tracking_code: str
+
+
 class ItemDetail(BaseModel):
     id: int
     status: ItemStatus
     item_ids: list[int]
     reports: list[ItemReportDetail]
+    active_reservation: ActiveReservation | None
 
 
 class ItemMatch(BaseModel):

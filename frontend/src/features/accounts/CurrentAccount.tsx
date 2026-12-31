@@ -84,6 +84,9 @@ export function CurrentAccount({
   }
 
   const caseId = Number(/^\/cases\/(\d+)$/.exec(pathname)?.[1]);
+  const itemId = Number(/^\/items\/(\d+)$/.exec(pathname)?.[1]);
+  const selectedItemId =
+    Number.isSafeInteger(itemId) && itemId > 0 ? itemId : null;
 
   return (
     <DraftContext.Provider
@@ -132,7 +135,7 @@ export function CurrentAccount({
               onReauthenticate={onReauthenticate}
               onBack={() => navigate("/")}
             />
-          ) : pathname === ITEMS_PATH ? (
+          ) : pathname === ITEMS_PATH || selectedItemId !== null ? (
             <>
               <button
                 type="button"
@@ -142,6 +145,10 @@ export function CurrentAccount({
                 بازگشت به حساب
               </button>
               <ItemSearch
+                selectedItemId={selectedItemId}
+                onSelectItem={(id) =>
+                  navigate(id === null ? ITEMS_PATH : `${ITEMS_PATH}/${id}`)
+                }
                 accountId={identity.data.id}
                 token={session.access_token}
                 sessionSignal={sessionSignal}

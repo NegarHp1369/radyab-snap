@@ -8,6 +8,7 @@ import { useRef } from "react";
 import { apiJson, ApiError } from "../../api/client";
 import { apiPaths } from "../../api/paths";
 import type { ItemKind } from "../items/useDriverReports";
+import type { ActiveReservation } from "../items/useItems";
 import type { Draft, DraftStore } from "../accounts/drafts";
 
 export type Access = {
@@ -87,12 +88,16 @@ export function useReservationReview(
   });
 }
 
-type Attempt = {
+type Submission = {
   key: string;
-  body: { case_id: number; reason: string; chat_version: number };
-  code: string;
+  body: { reason: string };
   draftKey: string;
   draft: Draft;
+};
+
+type Attempt = Submission & {
+  body: { case_id: number; chat_version: number };
+  code: string;
 };
 
 function uncertain(error: unknown) {
@@ -104,13 +109,39 @@ function uncertain(error: unknown) {
   );
 }
 
-export function useReserveItem(
+export function useReserveItem(access: Access, store: DraftStore) {
+  return useReservationWrite<Attempt>(
+    access,
+    store,
+    apiPaths.reserveItem(access.itemId),
+    (sent) => sent.body.case_id,
+  );
+}
+
+export function useCancelReservation(
+  access: Access,
+  store: DraftStore,
+  active: ActiveReservation,
+  onResult: (error: Error | null) => void,
+) {
+  return useReservationWrite<Submission>(
+    access,
+    store,
+    apiPaths.cancelReservation(active.reservation_id),
+    () => active.case_id,
+    onResult,
+  );
+}
+
+function useReservationWrite<T extends Submission>(
   { accountId, token, sessionSignal, itemId, onReauthenticate }: Access,
   store: DraftStore,
+  path: string,
+  caseId: (sent: T) => number,
+  onResult?: (error: Error | null) => void,
 ) {
   const client = useQueryClient();
   const submitting = useRef(false);
-  const path = apiPaths.reserveItem(itemId);
   const mutationKey = [accountId, path];
   // Navigating back to this item must not turn an unanswered POST into a new intent.
   const last = useMutationState({ filters: { mutationKey, exact: true } }).at(
@@ -118,12 +149,12 @@ export function useReserveItem(
   );
   const retry =
     last?.status === "error" && uncertain(last.error)
-      ? (last.variables as Attempt)
+      ? (last.variables as T)
       : undefined;
   const pending = last?.status === "pending";
   const mutation = useMutation({
     mutationKey,
-    mutationFn: ({ key, body }: Attempt) =>
+    mutationFn: ({ key, body }: T) =>
       apiJson<{ reservation_id: number }>(path, {
         method: "POST",
         token,
@@ -132,7 +163,7 @@ export function useReserveItem(
         signal: sessionSignal,
       }),
     onSuccess: (_, sent) => store.confirm(sent.draftKey, sent.draft),
-    onSettled: (_, error, { body }) => {
+    onSettled: (_, error, sent) => {
       submitting.current = false;
       if (sessionSignal.aborted) return;
       if (error instanceof ApiError && error.status === 401)
@@ -144,7 +175,8 @@ export function useReserveItem(
             error.detail === "Chat version conflict"))
       )
         return;
-      const id = body.case_id;
+      onResult?.(error);
+      const id = caseId(sent);
       for (const resource of [
         apiPaths.items,
         apiPaths.item(itemId),
@@ -160,7 +192,7 @@ export function useReserveItem(
       }
     },
   });
-  function send(attempt: Attempt) {
+  function send(attempt: T) {
     if (submitting.current || pending || sessionSignal.aborted) return;
     submitting.current = true;
     mutation.mutate(attempt);

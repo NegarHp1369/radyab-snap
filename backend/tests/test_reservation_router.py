@@ -1,4 +1,4 @@
-"""HTTP contract for creating a reservation, independently of the race test."""
+"""HTTP contract for reservation creation and cancellation."""
 
 from collections.abc import AsyncIterator
 from secrets import token_urlsafe
@@ -11,11 +11,14 @@ from sqlalchemy import delete
 
 from app.main import create_app
 from app.models import User
+from app.reservations.cancel_schemas import CancelReservationInput, CancelReservationResult
 from app.reservations.schemas import ReserveItemInput, ReserveItemResult
 from app.settings import Settings
 
 PATH = "/api/v1/items/8/reservations"
 BODY = {"case_id": 14, "reason": "internal evidence", "chat_version": 0}
+CANCEL_PATH = "/api/v1/reservations/27/cancel"
+CANCEL_BODY = {"reason": "private evidence"}
 
 
 def test_reservation_contract() -> None:
@@ -87,3 +90,50 @@ async def test_invalid_reservation_never_echoes_private_input(client: AsyncClien
         response = await client.post(path, headers=supplied_headers, json=body)
         assert response.status_code == 422
         assert response.json() == {"detail": "Invalid reservation input"}
+
+
+def test_cancellation_schemas_keep_the_reason_private() -> None:
+    payload = CancelReservationInput(reason="  private evidence  ")
+    assert payload.model_dump() == CANCEL_BODY
+    assert payload.reason not in repr(payload)
+    result = CancelReservationResult(reservation_id=27)
+    assert result.model_dump() == {"reservation_id": 27, "status": "cancelled"}
+
+
+def test_cancellation_contract() -> None:
+    spec = create_app(Settings(_env_file=None, preview_only=False)).openapi()
+    route = spec["paths"]["/api/v1/reservations/{id}/cancel"]["post"]
+    assert {"200", "401", "403", "404", "409", "422"} <= route["responses"].keys()
+    result = route["responses"]["200"]["content"]["application/json"]["schema"]
+    assert result["$ref"] == "#/components/schemas/CancelReservationResult"
+    key = next(p for p in route["parameters"] if p["name"] == "Idempotency-Key")
+    assert key["in"] == "header" and key["required"] and key["schema"]["format"] == "uuid"
+
+
+@pytest.mark.parametrize(
+    ("client", "status"), [(None, 401), ("passenger", 403)], indirect=["client"]
+)
+async def test_only_operators_can_cancel(client: AsyncClient, status: int) -> None:
+    response = await client.post(
+        CANCEL_PATH, headers={"Idempotency-Key": str(uuid4())}, json=CANCEL_BODY
+    )
+    assert response.status_code == status
+
+
+async def test_cancellation_validation_keeps_input_private(client: AsyncClient) -> None:
+    headers = {"Idempotency-Key": str(uuid4())}
+    for path, supplied_headers, body in [
+        (CANCEL_PATH, headers, {"reason": " \t "}),
+        (CANCEL_PATH, headers, {}),
+        (CANCEL_PATH, headers, {"reason": False}),
+        (CANCEL_PATH, headers, {"reason": "private\x00mark"}),
+        (CANCEL_PATH, headers, {**CANCEL_BODY, "item_id": 8}),
+        (CANCEL_PATH, headers, {**CANCEL_BODY, "ended_by": 2}),
+        (CANCEL_PATH, {}, CANCEL_BODY),
+        (CANCEL_PATH, {"Idempotency-Key": "invalid"}, CANCEL_BODY),
+        (CANCEL_PATH.replace("/27/", "/0/"), headers, CANCEL_BODY),
+        (CANCEL_PATH.replace("/27/", f"/{2**63}/"), headers, CANCEL_BODY),
+    ]:
+        response = await client.post(path, headers=supplied_headers, json=body)
+        assert response.status_code == 422
+        assert response.json() == {"detail": "Invalid cancellation input"}
