@@ -306,3 +306,158 @@ it("keeps the reason but requires review and a new submission after a chat confl
     new Headers(posts[1].headers).get("Idempotency-Key"),
   );
 });
+
+const active = {
+  ...item,
+  status: "reserved",
+  active_reservation: { reservation_id: 81, case_id: 5, tracking_code: "C-05" },
+};
+const cancelPath = "/api/v1/reservations/81/cancel";
+const cancelled = { reservation_id: 81, status: "cancelled" };
+const cancelButton = () => screen.findByRole("button", { name: "لغو رزرو" });
+const confirmCancel = () =>
+  screen.getByRole<HTMLButtonElement>("button", { name: "تأیید لغو رزرو" });
+async function fillCancellation() {
+  fireEvent.click(await cancelButton());
+  const input = screen.getByLabelText<HTMLTextAreaElement>("دلیل داخلی لغو");
+  fireEvent.change(input, { target: { value: "  بررسی دوباره  " } });
+  return input;
+}
+
+it("recovers the exact target on page load, confirms once and refreshes availability", async () => {
+  let released = false;
+  let finish!: (response: Response) => void;
+  const pause = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  const { posts } = setup((url) => {
+    if (url === "/api/v1/items/10")
+      return Response.json(released ? item : active);
+    if (url === cancelPath) return pause;
+  });
+  const button = await cancelButton();
+  expect(screen.getByText("C-05")).toBeTruthy();
+  expect(screen.getByText(/شمارهٔ رزرو ۸۱/)).toBeTruthy();
+  fireEvent.click(button);
+  expect(confirmCancel().disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("دلیل داخلی لغو"), {
+    target: { value: "   " },
+  });
+  expect(confirmCancel().disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "انصراف" }));
+  expect(posts).toHaveLength(0);
+  await fillCancellation();
+  const confirm = confirmCancel();
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  await screen.findByText("در حال لغو رزرو…");
+  expect(posts).toHaveLength(1);
+  expect(JSON.parse(String(posts[0].body))).toEqual({ reason: "بررسی دوباره" });
+  const headers = new Headers(posts[0].headers);
+  expect(headers.get("Authorization")).toBe("Bearer test-token");
+  expect(headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
+  released = true;
+  finish(Response.json(cancelled));
+  await screen.findByText(/رزرو شمارهٔ ۸۱ لغو شد/);
+  await screen.findByText("آزاد");
+  expect(
+    await screen.findByRole("button", { name: "رزرو برای مسافر" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "لغو رزرو" })).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it("retries a lost cancellation with the same key, reservation ID and private reason", async () => {
+  let lost = true;
+  let released = false;
+  const { posts } = setup((url) => {
+    if (url === "/api/v1/items/10")
+      return Response.json(released ? item : active);
+    if (url === cancelPath) {
+      if (lost) {
+        lost = false;
+        throw new TypeError("lost response");
+      }
+      released = true;
+      return Response.json(cancelled);
+    }
+  });
+  await fillCancellation();
+  fireEvent.click(confirmCancel());
+  const retryCancel = await screen.findByRole("button", {
+    name: "تلاش دوباره",
+  });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(retryCancel);
+  await screen.findByText(/رزرو شمارهٔ ۸۱ لغو شد/);
+  expect(posts).toHaveLength(2);
+  expect(posts[1].body).toBe(posts[0].body);
+  expect(new Headers(posts[1].headers).get("Idempotency-Key")).toEqual(
+    new Headers(posts[0].headers).get("Idempotency-Key"),
+  );
+});
+
+it.each([403, 409])(
+  "drops the stale form after %i and never targets the next reservation",
+  async (status) => {
+    let changed = false;
+    const { posts } = setup((url) => {
+      if (url === "/api/v1/items/10")
+        return Response.json(
+          changed
+            ? {
+                ...active,
+                active_reservation:
+                  status === 403
+                    ? null
+                    : { reservation_id: 82, case_id: 6, tracking_code: "C-06" },
+              }
+            : active,
+        );
+      if (url === cancelPath) {
+        changed = true;
+        return Response.json({ detail: "conflict" }, { status });
+      }
+    });
+    await fillCancellation();
+    fireEvent.click(confirmCancel());
+    await screen.findByRole("alert");
+    await waitFor(() => expect(screen.queryByText("C-05")).toBeNull());
+    if (status === 403) {
+      expect(screen.queryByRole("button", { name: "لغو رزرو" })).toBeNull();
+    } else {
+      await screen.findByText("C-06");
+      fireEvent.click(await cancelButton());
+      expect(
+        screen.getByLabelText<HTMLTextAreaElement>("دلیل داخلی لغو").value,
+      ).toBe("");
+      expect(confirmCancel().disabled).toBe(true);
+    }
+    expect(posts).toHaveLength(1);
+  },
+);
+
+it("requires login again if the cancellation session expired", async () => {
+  const { onReauthenticate } = setup((url) => {
+    if (url === "/api/v1/items/10") return Response.json(active);
+    if (url === cancelPath) return new Response(null, { status: 401 });
+  });
+  await fillCancellation();
+  fireEvent.click(confirmCancel());
+  await waitFor(() => expect(onReauthenticate).toHaveBeenCalledOnce());
+});
+
+it.each([
+  { ...active, active_reservation: null },
+  { ...active, status: "delivered" },
+  { ...active, id: 12 },
+])(
+  "hides cancellation for a missing target, delivery or merged alias ($status, $id)",
+  async (data) => {
+    setup((url) =>
+      url === "/api/v1/items/10" ? Response.json(data) : undefined,
+    );
+    await screen.findByText(/وضعیت مرجع/);
+    expect(screen.queryByRole("button", { name: "لغو رزرو" })).toBeNull();
+  },
+);

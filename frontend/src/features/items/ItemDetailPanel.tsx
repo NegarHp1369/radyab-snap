@@ -1,4 +1,5 @@
 import { ApiError } from "../../api/client";
+import { CancellationPanel } from "../reservations/CancellationPanel";
 import { ReservationPanel } from "../reservations/ReservationPanel";
 import { itemKindLabels } from "./useDriverReports";
 import { itemStatusLabels, useItem, useItemMatches } from "./useItems";
@@ -28,6 +29,10 @@ export function ItemDetailPanel({
   const detail = useItem(accountId, token, sessionSignal, itemId);
   const status = detail.error instanceof ApiError ? detail.error.status : null;
   const denied = status === 401 || status === 403;
+  const active =
+    detail.data?.status === "reserved" && detail.data.id === itemId
+      ? detail.data.active_reservation
+      : null;
 
   return (
     <section aria-label="جزئیات وسیله" className="mt-6 space-y-4">
@@ -87,6 +92,15 @@ export function ItemDetailPanel({
             </p>
           )}
 
+          <CancellationPanel
+            key={`${accountId}:${itemId}`}
+            accountId={accountId}
+            itemId={itemId}
+            active={detail.isSuccess ? active : null}
+            token={token}
+            sessionSignal={sessionSignal}
+            onReauthenticate={onReauthenticate}
+          />
           <ul className="space-y-3" aria-label="سابقهٔ گزارش‌ها">
             {detail.data.reports.map((report) => (
               <li
@@ -125,7 +139,7 @@ export function ItemDetailPanel({
           />
         </div>
       )}
-      {detail.data && !denied && status !== 404 && (
+      {detail.data && !active && !denied && status !== 404 && (
         <ReservationPanel
           key={`${accountId}:${itemId}`}
           accountId={accountId}
