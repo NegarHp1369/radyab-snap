@@ -11,9 +11,28 @@ from app.pending import Pending
 
 from .accept import INVALID_INPUT, AcceptBody, AcceptError, AcceptResult
 from .accept import accept_case as claim_case
-from .schemas import CaseFilters, CaseSummary, HandoffBody, RequestOperatorResult
+from .schemas import (
+    CaseFilters,
+    CaseSummary,
+    HandoffBody,
+    NoteCreate,
+    NoteError,
+    NoteResult,
+    RequestOperatorResult,
+)
+from .service import create_note as create_note_service
 from .service import find_cases
+from .service import list_notes as list_notes_service
 from .service import request_operator as request_operator_service
+
+CaseId = Annotated[int, Path(gt=0, lt=2**63)]
+INVALID_NOTE_INPUT = "Invalid note input"
+NOTE_ERRORS = {
+    401: {"model": NoteError, "description": "Invalid session"},
+    403: {"model": NoteError, "description": "Operators only"},
+    404: {"model": NoteError, "description": "Case not found"},
+    422: {"model": NoteError, "description": INVALID_NOTE_INPUT},
+}
 
 router = APIRouter(tags=["Operator queue & notes"])
 
@@ -79,11 +98,26 @@ async def transfer_case(id: int) -> Pending:
     return Pending()
 
 
-@router.get("/cases/{id}/notes", status_code=501)
-async def list_notes(id: int) -> Pending:
-    return Pending()
+@router.get("/cases/{id}/notes", responses=NOTE_ERRORS)
+@private_validation(INVALID_NOTE_INPUT)
+async def list_notes(
+    id: CaseId, operator: OperatorDep, db: SessionDep, response: Response
+) -> list[NoteResult]:
+    response.headers["Cache-Control"] = "no-store"
+    return await list_notes_service(db, operator, id)
 
 
-@router.post("/cases/{id}/notes", status_code=501)
-async def create_note(id: int) -> Pending:
-    return Pending()
+@router.post(
+    "/cases/{id}/notes",
+    responses={
+        **NOTE_ERRORS,
+        409: {"model": NoteError, "description": "Note identifier already used"},
+        503: {"model": NoteError, "description": "Could not store note"},
+    },
+)
+@private_validation(INVALID_NOTE_INPUT)
+async def create_note(
+    id: CaseId, payload: NoteCreate, operator: OperatorDep, db: SessionDep, response: Response
+) -> NoteResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await create_note_service(db, operator, id, payload)

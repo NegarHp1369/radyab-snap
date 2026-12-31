@@ -1,13 +1,25 @@
-from fastapi import APIRouter, Response
+from typing import Annotated
+
+from fastapi import APIRouter, Path, Query, Response
 
 from app.accounts.dependencies import OperatorDep
 from app.db import SessionDep
 from app.errors import private_validation
 from app.pending import Pending
 
-from .schemas import DriverReportCreate, DriverReportResult, ItemError, VehicleResult
+from .schemas import (
+    DriverReportCreate,
+    DriverReportResult,
+    ItemDetail,
+    ItemError,
+    ItemFilters,
+    ItemSummary,
+    VehicleResult,
+)
 from .service import create_driver_report as record_driver_report
+from .service import get_item as fetch_item
 from .service import list_vehicles as fetch_vehicles
+from .service import search_items
 
 router = APIRouter(tags=["Found items"])
 INVALID_DRIVER_REPORT_INPUT = "Invalid driver report input"
@@ -55,19 +67,41 @@ async def update_driver_report(id: int) -> Pending:
     return Pending()
 
 
-@router.get("/items", status_code=501)
+@router.get(
+    "/items",
+    responses={
+        401: {"model": ItemError, "description": "Invalid session"},
+        403: {"model": ItemError, "description": "Operators only"},
+    },
+)
 async def list_items(
-    tracking_code: str | None = None,
-    vehicle_id: int | None = None,
-    kind: str | None = None,
-    status: str | None = None,
-) -> Pending:
-    return Pending()
+    filters: Annotated[ItemFilters, Query()],
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+) -> list[ItemSummary]:
+    del operator
+    response.headers["Cache-Control"] = "no-store"
+    return await search_items(db, filters)
 
 
-@router.get("/items/{id}", status_code=501)
-async def get_item(id: int) -> Pending:
-    return Pending()
+@router.get(
+    "/items/{id}",
+    responses={
+        401: {"model": ItemError, "description": "Invalid session"},
+        403: {"model": ItemError, "description": "Operators only"},
+        404: {"model": ItemError, "description": "Item not found"},
+    },
+)
+async def get_item(
+    id: Annotated[int, Path(gt=0, lt=2**63)],
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+) -> ItemDetail:
+    del operator
+    response.headers["Cache-Control"] = "no-store"
+    return await fetch_item(db, id)
 
 
 @router.get("/items/{id}/matches", status_code=501)

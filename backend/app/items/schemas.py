@@ -37,6 +37,57 @@ class DriverReportCreate(BaseModel):
     private_mark: PrivateMarkText
 
 
+type ItemStatus = Literal["available", "reserved", "delivered"]
+
+TrackingCodeQuery = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=64, pattern=r"^[^\x00]+$"),
+]
+
+
+class ItemFilters(BaseModel):
+    """Report filters match one report of the item. Status comes from the item's reservations."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tracking_code: TrackingCodeQuery | None = None
+    vehicle_id: int | None = Field(default=None, gt=0, lt=2**63)
+    kind: ItemKind | None = None
+    status: ItemStatus | None = None
+
+
+class ItemReport(BaseModel):
+    """A driver report without the private mark, safe for search results."""
+
+    id: int
+    tracking_code: str
+    item_id: int
+    kind: ItemKind
+    description: str
+    found_location: str
+    found_at: AwareDatetime
+    created_at: AwareDatetime
+    vehicle: VehicleResult
+
+
+class ItemReportDetail(ItemReport):
+    private_mark: str
+
+
+class ItemSummary(BaseModel):
+    id: int = Field(description="Root item ID after following merges")
+    status: ItemStatus
+    item_ids: list[int] = Field(description="Root and every item merged into it")
+    reports: list[ItemReport]
+
+
+class ItemDetail(BaseModel):
+    id: int
+    status: ItemStatus
+    item_ids: list[int]
+    reports: list[ItemReportDetail]
+
+
 class DriverReportResult(BaseModel):
     id: int
     tracking_code: str

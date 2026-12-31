@@ -1,0 +1,388 @@
+"""Ticket 24: operators search found items by report code, vehicle, kind and status."""
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from secrets import token_urlsafe
+from uuid import uuid4
+
+import pytest
+from argon2 import PasswordHasher
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete, select, update
+
+from app.main import create_app
+from app.models import Case, DriverReport, Item, Reservation, Trip, User, Vehicle
+from app.settings import Settings
+
+ITEMS = "/api/v1/items"
+START = datetime(2026, 1, 10, 9, tzinfo=UTC)
+REPORTS = [
+    ("71", 0, "خراش کوچک کنار لولا", 2),
+    ("82", 0, "خط باریک روی لولا", 3),
+    ("93", 1, "برچسب آبی زیر قاب", 5),
+]
+
+
+@dataclass
+class Scenario:
+    client: AsyncClient
+    operator: dict[str, str]
+    passenger: dict[str, str]
+    operator_id: int
+    passenger_id: int
+    prefix: str
+    first_vehicle: int
+    second_vehicle: int
+    root_item: int
+    merged_item: int
+    other_item: int
+    codes: dict[str, str]
+
+
+@pytest.fixture
+def app(database_url: str, tmp_path: Path) -> FastAPI:
+    settings = Settings(
+        _env_file=None, database_url=database_url, preview_only=False, jwt_secret=token_urlsafe(32)
+    )
+    return create_app(settings, tmp_path)
+
+
+@pytest.fixture
+async def scenario(app: FastAPI) -> AsyncIterator[Scenario]:
+    """Three reports: two in the first car merged into one item, one in the second car."""
+    prefix = uuid4().hex[:8].upper()
+    password = token_urlsafe()
+    hashed = PasswordHasher().hash(password)
+    operator = User(
+        username=f"op-{prefix}", display_name="ندا", role="operator", password_hash=hashed
+    )
+    passenger = User(
+        username=f"ps-{prefix}", display_name="سارا", role="passenger", password_hash=hashed
+    )
+    vehicles = [
+        Vehicle(plate=f"ITM-{prefix}-A", model="پژو ۲۰۶", color="سفید"),
+        Vehicle(plate=f"ITM-{prefix}-B", model="تیبا", color="نقره‌ای"),
+    ]
+    codes = {key: f"F{prefix}-{key}" for key, *_ in REPORTS}
+    items = [Item(), Item(), Item()]
+
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        async with app.state.sessions.begin() as db:
+            db.add_all([operator, passenger, *vehicles, *items])
+            await db.flush()
+            for item, (key, vehicle, mark, hour) in zip(items, REPORTS, strict=True):
+                db.add(
+                    DriverReport(
+                        tracking_code=codes[key],
+                        item_id=item.id,
+                        vehicle_id=vehicles[vehicle].id,
+                        recorded_by=operator.id,
+                        kind="earbud_case",
+                        description="کیس سفید هندزفری",
+                        found_location="صندلی عقب",
+                        found_at=START + timedelta(hours=hour),
+                        private_mark=mark,
+                    )
+                )
+            # The merge endpoint belongs to ticket 32. Record an approved merge directly.
+            items[1].merged_into_id = items[0].id
+            items[1].merged_by = operator.id
+            items[1].merged_at = START + timedelta(hours=6)
+
+        headers = []
+        for user in (operator, passenger):
+            login = await client.post(
+                "/api/v1/auth/login", json={"username": user.username, "password": password}
+            )
+            assert login.status_code == 200
+            headers.append({"Authorization": "Bearer " + login.json()["access_token"]})
+        try:
+            yield Scenario(
+                client=client,
+                operator=headers[0],
+                passenger=headers[1],
+                operator_id=operator.id,
+                passenger_id=passenger.id,
+                prefix=prefix,
+                first_vehicle=vehicles[0].id,
+                second_vehicle=vehicles[1].id,
+                root_item=items[0].id,
+                merged_item=items[1].id,
+                other_item=items[2].id,
+                codes=codes,
+            )
+        finally:
+            item_ids = [item.id for item in items]
+            trips = select(Trip.id).where(Trip.passenger_id == passenger.id)
+            async with app.state.sessions.begin() as db:
+                await db.execute(delete(Reservation).where(Reservation.item_id.in_(item_ids)))
+                await db.execute(delete(Case).where(Case.trip_id.in_(trips)))
+                await db.execute(delete(Trip).where(Trip.passenger_id == passenger.id))
+                await db.execute(delete(DriverReport).where(DriverReport.item_id.in_(item_ids)))
+                await db.execute(
+                    update(Item)
+                    .where(Item.id.in_(item_ids))
+                    .values(merged_into_id=None, merged_by=None, merged_at=None)
+                )
+                await db.execute(delete(Item).where(Item.id.in_(item_ids)))
+                await db.execute(delete(Vehicle).where(Vehicle.id.in_([v.id for v in vehicles])))
+                await db.execute(delete(User).where(User.id.in_([operator.id, passenger.id])))
+
+
+async def _reserve(
+    app: FastAPI,
+    scenario: Scenario,
+    item_id: int,
+    status: str = "active",
+    *,
+    cancel_reason: str | None = None,
+) -> None:
+    """Reservations belong to ticket 14. Create one directly for the status filter tests."""
+    ended = status in ("cancelled", "delivered")
+    reserved_at = datetime.now(UTC) - timedelta(minutes=10)
+    ended_at = reserved_at + timedelta(minutes=5) if ended else None
+    async with app.state.sessions.begin() as db:
+        trip = Trip(
+            passenger_id=scenario.passenger_id,
+            vehicle_id=scenario.first_vehicle,
+            origin="آزادی",
+            destination="ونک",
+            ended_at=START + timedelta(hours=2),
+        )
+        db.add(trip)
+        await db.flush()
+        case = Case(
+            tracking_code=f"C{uuid4().hex[:8].upper()}",
+            trip_id=trip.id,
+            kind="earbud_case",
+            status="closed" if status == "delivered" else "in_progress",
+            operator_id=scenario.operator_id,
+            closed_at=ended_at if status == "delivered" else None,
+        )
+        db.add(case)
+        await db.flush()
+        db.add(
+            Reservation(
+                item_id=item_id,
+                case_id=case.id,
+                reserved_by=scenario.operator_id,
+                status=status,
+                reserved_at=reserved_at,
+                reserve_reason="تطبیق نشانه با توضیح مسافر",
+                ended_by=scenario.operator_id if ended else None,
+                ended_at=ended_at,
+                cancel_reason=cancel_reason,
+            )
+        )
+
+
+async def test_anonymous_and_passenger_cannot_search_or_read_items(scenario: Scenario) -> None:
+    client = scenario.client
+    detail = f"{ITEMS}/{scenario.root_item}"
+    assert (await client.get(ITEMS)).status_code == 401
+    assert (await client.get(detail)).status_code == 401
+
+    for url in (ITEMS, detail, f"{ITEMS}?tracking_code={scenario.codes['71']}"):
+        response = await client.get(url, headers=scenario.passenger)
+        assert response.status_code == 403
+        assert response.json() == {"detail": "Forbidden"}
+        assert "لولا" not in response.text
+        assert scenario.codes["71"] not in response.text
+
+
+async def test_merged_codes_return_one_root_with_both_reports(scenario: Scenario) -> None:
+    client, codes = scenario.client, scenario.codes
+    bodies = []
+    for key in ("71", "82"):
+        response = await client.get(
+            ITEMS, params={"tracking_code": codes[key].lower()}, headers=scenario.operator
+        )
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        bodies.append(response.json())
+
+    assert bodies[0] == bodies[1]
+    [item] = bodies[0]
+    assert item["id"] == scenario.root_item
+    assert item["status"] == "available"
+    assert item["item_ids"] == sorted([scenario.root_item, scenario.merged_item])
+    assert [report["tracking_code"] for report in item["reports"]] == [codes["71"], codes["82"]]
+    assert [report["item_id"] for report in item["reports"]] == [
+        scenario.root_item,
+        scenario.merged_item,
+    ]
+    assert item["reports"][0]["vehicle"]["id"] == scenario.first_vehicle
+    # The search list never carries the driver's private mark.
+    assert all("private_mark" not in report for report in item["reports"])
+    assert "لولا" not in str(bodies)
+
+
+async def test_second_vehicle_code_stays_independent(scenario: Scenario) -> None:
+    response = await scenario.client.get(
+        ITEMS, params={"tracking_code": scenario.codes["93"]}, headers=scenario.operator
+    )
+    assert response.status_code == 200
+    [item] = response.json()
+    assert item["id"] == scenario.other_item
+    assert item["item_ids"] == [scenario.other_item]
+    assert [report["tracking_code"] for report in item["reports"]] == [scenario.codes["93"]]
+    assert item["reports"][0]["vehicle"]["id"] == scenario.second_vehicle
+
+
+async def test_filters_by_vehicle_kind_and_reservation_status(
+    app: FastAPI, scenario: Scenario
+) -> None:
+    client, headers = scenario.client, scenario.operator
+
+    async def ids(**params: object) -> list[int]:
+        response = await client.get(ITEMS, params=params, headers=headers)
+        assert response.status_code == 200, response.text
+        return [item["id"] for item in response.json()]
+
+    assert await ids(vehicle_id=scenario.first_vehicle) == [scenario.root_item]
+    assert await ids(vehicle_id=scenario.second_vehicle) == [scenario.other_item]
+    assert await ids(vehicle_id=scenario.first_vehicle, kind="earbud_case") == [scenario.root_item]
+    assert await ids(vehicle_id=scenario.first_vehicle, kind="wallet") == []
+    # Newest report first: F-93 was found after F-71/F-82.
+    assert await ids(tracking_code=scenario.prefix) == [scenario.other_item, scenario.root_item]
+
+    await _reserve(app, scenario, scenario.root_item)
+    assert await ids(tracking_code=scenario.prefix, status="reserved") == [scenario.root_item]
+    assert await ids(tracking_code=scenario.prefix, status="available") == [scenario.other_item]
+    assert await ids(tracking_code=scenario.prefix, status="delivered") == []
+
+    # Both merged codes report the root's reservation status.
+    response = await client.get(
+        ITEMS, params={"tracking_code": scenario.codes["82"]}, headers=headers
+    )
+    assert [item["status"] for item in response.json()] == ["reserved"]
+
+
+async def test_no_match_returns_empty_list_and_wildcards_are_literal(scenario: Scenario) -> None:
+    for params in (
+        {"tracking_code": f"NONE-{scenario.prefix}"},
+        {"tracking_code": "%"},
+        {"tracking_code": "_"},
+        {"vehicle_id": 2**62},
+    ):
+        response = await scenario.client.get(ITEMS, params=params, headers=scenario.operator)
+        assert response.status_code == 200
+        assert response.json() == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "status=lost",
+        "kind=laptop",
+        "vehicle_id=0",
+        "vehicle_id=abc",
+        "tracking_code=",
+        "tracking_code=%20%20",
+        "unknown=1",
+    ],
+)
+async def test_invalid_filters_return_422(scenario: Scenario, query: str) -> None:
+    response = await scenario.client.get(f"{ITEMS}?{query}", headers=scenario.operator)
+    assert response.status_code == 422
+
+
+async def test_detail_resolves_merged_id_to_root_with_private_marks(scenario: Scenario) -> None:
+    for item_id in (scenario.root_item, scenario.merged_item):
+        response = await scenario.client.get(f"{ITEMS}/{item_id}", headers=scenario.operator)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        item = response.json()
+        assert item["id"] == scenario.root_item
+        assert item["status"] == "available"
+        assert item["item_ids"] == sorted([scenario.root_item, scenario.merged_item])
+        assert [report["private_mark"] for report in item["reports"]] == [
+            "خراش کوچک کنار لولا",
+            "خط باریک روی لولا",
+        ]
+
+
+async def test_detail_of_unknown_item_returns_404(scenario: Scenario) -> None:
+    response = await scenario.client.get(f"{ITEMS}/{2**62}", headers=scenario.operator)
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Item not found"}
+
+
+async def test_cancelled_reservation_stays_available_and_delivered_matches(
+    app: FastAPI, scenario: Scenario
+) -> None:
+    client, headers = scenario.client, scenario.operator
+    await _reserve(
+        app,
+        scenario,
+        scenario.root_item,
+        status="cancelled",
+        cancel_reason="مورد تطبیق نداشت",
+    )
+    available = await client.get(
+        ITEMS,
+        params={"tracking_code": scenario.codes["71"], "status": "available"},
+        headers=headers,
+    )
+    assert available.status_code == 200
+    assert [item["id"] for item in available.json()] == [scenario.root_item]
+
+    await _reserve(app, scenario, scenario.other_item, status="delivered")
+    delivered = await client.get(
+        ITEMS,
+        params={"tracking_code": scenario.prefix, "status": "delivered"},
+        headers=headers,
+    )
+    assert delivered.status_code == 200
+    assert [item["id"] for item in delivered.json()] == [scenario.other_item]
+
+
+async def test_multi_level_merge_chain_resolves_to_root(app: FastAPI, scenario: Scenario) -> None:
+    chain_code = f"F{scenario.prefix}-99"
+    chain_item = Item(
+        merged_into_id=scenario.merged_item,
+        merged_by=scenario.operator_id,
+        merged_at=START + timedelta(hours=7),
+    )
+    async with app.state.sessions.begin() as db:
+        db.add(chain_item)
+        await db.flush()
+        db.add(
+            DriverReport(
+                tracking_code=chain_code,
+                item_id=chain_item.id,
+                vehicle_id=scenario.first_vehicle,
+                recorded_by=scenario.operator_id,
+                kind="earbud_case",
+                description="گزارش سوم",
+                found_location="صندوق عقب",
+                found_at=START + timedelta(hours=4),
+                private_mark="فرورفتگی کوچک",
+            )
+        )
+    try:
+        response = await scenario.client.get(
+            ITEMS, params={"tracking_code": chain_code}, headers=scenario.operator
+        )
+        assert response.status_code == 200
+        [item] = response.json()
+        assert item["id"] == scenario.root_item
+        assert item["item_ids"] == sorted([scenario.root_item, scenario.merged_item, chain_item.id])
+        assert [report["tracking_code"] for report in item["reports"]] == [
+            scenario.codes["71"],
+            scenario.codes["82"],
+            chain_code,
+        ]
+        detail = await scenario.client.get(f"{ITEMS}/{chain_item.id}", headers=scenario.operator)
+        assert detail.status_code == 200
+        assert detail.json()["id"] == scenario.root_item
+    finally:
+        async with app.state.sessions.begin() as db:
+            await db.execute(delete(DriverReport).where(DriverReport.item_id == chain_item.id))
+            await db.execute(delete(Item).where(Item.id == chain_item.id))
