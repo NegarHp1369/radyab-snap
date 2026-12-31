@@ -1,13 +1,42 @@
-from fastapi import APIRouter
+from typing import Annotated
+from uuid import UUID
 
+from fastapi import APIRouter, Header, Path, Response
+
+from app.accounts.dependencies import OperatorDep
+from app.db import SessionDep
+from app.errors import private_validation
 from app.pending import Pending
 
+from .schemas import ReservationError, ReserveItemInput, ReserveItemResult
+from .service import reserve_item as reserve_item_service
+
 router = APIRouter(tags=["Reservations & delivery"])
+INVALID_INPUT = "Invalid reservation input"
 
 
-@router.post("/items/{id}/reservations", status_code=501)
-async def reserve_item(id: int) -> Pending:
-    return Pending()
+@router.post(
+    "/items/{id}/reservations",
+    status_code=201,
+    responses={
+        401: {"model": ReservationError, "description": "Invalid session"},
+        403: {"model": ReservationError, "description": "Assigned operator required"},
+        404: {"model": ReservationError, "description": "Item or case not found"},
+        409: {"model": ReservationError, "description": "State, version or idempotency conflict"},
+        422: {"model": ReservationError, "description": INVALID_INPUT},
+    },
+)
+@private_validation(INVALID_INPUT)
+async def reserve_item(
+    id: Annotated[int, Path(gt=0, lt=2**63)],
+    payload: ReserveItemInput,
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+) -> ReserveItemResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await reserve_item_service(db, operator, id, idempotency_key, payload)
 
 
 @router.post("/reservations/{id}/cancel", status_code=501)
