@@ -13,6 +13,7 @@ export const apiPaths = {
   cases: `${apiBase}/cases`,
   caseDetail,
   messages: (caseId: number) => `${caseDetail(caseId)}/messages`,
+  // Use the passenger message ID, with one Idempotency-Key per generation attempt.
   retryReply: (caseId: number, messageId: number) =>
     `${caseDetail(caseId)}/messages/${messageId}/retry`,
   stream: (caseId: number) => `${caseDetail(caseId)}/stream`,

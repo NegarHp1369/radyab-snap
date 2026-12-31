@@ -58,9 +58,25 @@ function Editor({
           dir="auto"
           autoComplete="off"
           value={draft?.text ?? ""}
+          onKeyDown={(event) => {
+            if (
+              !isNote &&
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing
+            ) {
+              event.preventDefault();
+              if (!event.repeat) event.currentTarget.form?.requestSubmit();
+            }
+          }}
           onChange={(event) => store.edit(draftKey, event.target.value)}
         />
       </label>
+      {!isNote && (
+        <p className="mt-1 text-sm text-slate-600">
+          ارسال با Enter و خط جدید با Shift+Enter
+        </p>
+      )}
       {isNote && (
         <p className="mt-1 text-sm text-slate-600">
           فقط کارشناسان این یادداشت را می‌بینند.
@@ -68,7 +84,11 @@ function Editor({
       )}
       {send.isError && (
         <p role="alert" className="mt-2 text-red-700">
-          ارسال تأیید نشد. پیش‌نویس را بررسی کنید و دوباره تلاش کنید.
+          {send.error instanceof ApiError &&
+          send.error.status === 409 &&
+          !isNote
+            ? "وضعیت گفت‌وگو تغییر کرده یا پاسخ قبلی در حال پردازش است. پیش‌نویس محفوظ است."
+            : "ارسال تأیید نشد. پیش‌نویس را بررسی کنید و دوباره تلاش کنید."}
         </p>
       )}
       <button

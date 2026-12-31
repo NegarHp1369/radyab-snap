@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
 
@@ -30,6 +30,7 @@ type Props = {
   sessionSignal: AbortSignal;
   onReauthenticate: () => void;
   onSelect?: (caseId: number | null) => void;
+  renderSelectedCase?: (caseId: number) => ReactNode;
 };
 
 export function OperatorPanel(props: Props) {
@@ -42,6 +43,7 @@ function Queue({
   sessionSignal,
   onReauthenticate,
   onSelect,
+  renderSelectedCase,
 }: Props) {
   const [tab, setTab] = useState<Tab>("waiting");
   const [search, setSearch] = useState("");
@@ -194,7 +196,8 @@ function Queue({
               <button
                 type="button"
                 aria-pressed={selected === row.id}
-                onClick={() => select(row.id)}
+                aria-expanded={renderSelectedCase && selected === row.id}
+                onClick={() => select(selected === row.id ? null : row.id)}
                 className="w-full rounded-xl border border-slate-200 p-4 text-start aria-pressed:border-emerald-700 aria-pressed:bg-emerald-50"
               >
                 <span className="flex flex-wrap justify-between gap-2 font-bold">
@@ -214,6 +217,7 @@ function Queue({
                   <span>{row.assignee ?? "بدون کارشناس"}</span>
                 </span>
               </button>
+              {selected === row.id && renderSelectedCase?.(row.id)}
             </li>
           ))}
         </ul>

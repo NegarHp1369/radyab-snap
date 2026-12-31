@@ -1,9 +1,9 @@
+import { PassengerChat } from "../chat/PassengerChat";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
 import { DriverReportPage } from "../items/DriverReportPage";
-import { ItemSearch } from "../items/ItemSearch";
 import { OperatorPanel } from "../operations/OperatorPanel";
 import { DraftContext, type DraftStore } from "./drafts";
 import type { Session } from "./Login";
@@ -80,34 +80,55 @@ export function CurrentAccount({
       </div>
     );
   }
+  const caseId = Number(/^\/cases\/(\d+)$/.exec(pathname)?.[1]);
   return (
-    <div>
-      <h1 className="text-2xl font-bold">
-        {identity.data.display_name}، خوش آمدید
-      </h1>
-      <p className="mt-3 text-emerald-800">
-        {identity.data.role === "operator" ? "کارشناس پشتیبانی" : "مسافر"}
-      </p>
-      {identity.data.role === "passenger" && (
-        <TripList
-          key={identity.data.id}
-          accountId={identity.data.id}
-          token={session.access_token}
-          sessionSignal={sessionSignal}
-          onReauthenticate={onReauthenticate}
-        />
-      )}
-      {identity.data.role === "operator" &&
-        (pathname === DRIVER_REPORTS_PATH ? (
-          <DriverReportPage
-            key={identity.data.id}
-            accountId={identity.data.id}
-            token={session.access_token}
-            sessionSignal={sessionSignal}
-            onReauthenticate={onReauthenticate}
-            onBack={() => navigate("/")}
-          />
-        ) : pathname === ITEMS_PATH ? (
+    <DraftContext.Provider
+      value={{
+        store: drafts,
+        user: identity.data,
+        signal: sessionSignal,
+        reauthenticate: onReauthenticate,
+      }}
+    >
+      <div>
+        <h1 className="text-2xl font-bold">
+          {identity.data.display_name}، خوش آمدید
+        </h1>
+        <p className="mt-3 text-emerald-800">
+          {identity.data.role === "operator" ? "کارشناس پشتیبانی" : "مسافر"}
+        </p>
+        {identity.data.role === "passenger" &&
+          (Number.isSafeInteger(caseId) && caseId > 0 ? (
+            <PassengerChat
+              key={identity.data.id + ":" + caseId}
+              caseId={caseId}
+              accountId={identity.data.id}
+              token={session.access_token}
+              sessionSignal={sessionSignal}
+              onReauthenticate={onReauthenticate}
+              onBack={() => navigate("/")}
+            />
+          ) : (
+            <TripList
+              onOpen={(id) => navigate("/cases/" + id)}
+              key={identity.data.id}
+              accountId={identity.data.id}
+              token={session.access_token}
+              sessionSignal={sessionSignal}
+              onReauthenticate={onReauthenticate}
+            />
+          ))}
+        {identity.data.role === "operator" &&
+          (pathname === DRIVER_REPORTS_PATH ? (
+            <DriverReportPage
+              key={identity.data.id}
+              accountId={identity.data.id}
+              token={session.access_token}
+              sessionSignal={sessionSignal}
+              onReauthenticate={onReauthenticate}
+              onBack={() => navigate("/")}
+            />
+          ) : pathname === ITEMS_PATH ? (
           <>
             <button
               type="button"
@@ -124,36 +145,39 @@ export function CurrentAccount({
             />
           </>
         ) : pathname === CASES_PATH ? (
-          <>
-            <button
-              type="button"
-              className="mt-4 text-emerald-800 underline"
-              onClick={() => navigate("/")}
-            >
-              بازگشت به حساب
-            </button>
-            <OperatorPanel
-              accountId={identity.data.id}
-              token={session.access_token}
-              sessionSignal={sessionSignal}
-              onReauthenticate={onReauthenticate}
-            />
-          </>
-        ) : (
-          <div className="mt-6 space-y-3">
-            <button
-              type="button"
-              onClick={() => navigate(CASES_PATH)}
-              className="w-full cursor-pointer rounded-xl bg-emerald-900 px-5 py-3 font-bold text-white hover:bg-emerald-800"
-            >
-              پرونده‌ها
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate(DRIVER_REPORTS_PATH)}
-              className="w-full cursor-pointer rounded-xl bg-emerald-800 px-5 py-3 font-bold text-white hover:bg-emerald-900"
-            >
-              ثبت گزارش راننده
+            <>
+              <button
+                type="button"
+                className="mt-4 text-emerald-800 underline"
+                onClick={() => navigate("/")}
+              >
+                بازگشت به حساب
+              </button>
+              <OperatorPanel
+                accountId={identity.data.id}
+                token={session.access_token}
+                sessionSignal={sessionSignal}
+                onReauthenticate={onReauthenticate}
+                renderSelectedCase={(selectedId) => (
+                  <InternalNotes caseId={selectedId} session={session} />
+                )}
+              />
+            </>
+          ) : (
+            <div className="mt-6 space-y-3">
+              <button
+                type="button"
+                onClick={() => navigate(CASES_PATH)}
+                className="w-full cursor-pointer rounded-xl bg-emerald-900 px-5 py-3 font-bold text-white hover:bg-emerald-800"
+              >
+                پرونده‌ها
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate(DRIVER_REPORTS_PATH)}
+                className="w-full cursor-pointer rounded-xl bg-emerald-800 px-5 py-3 font-bold text-white hover:bg-emerald-900"
+              >
+                ثبت گزارش راننده
             </button>
             <button
               type="button"
@@ -161,19 +185,11 @@ export function CurrentAccount({
               className="w-full cursor-pointer rounded-xl border border-emerald-800 px-5 py-3 font-bold text-emerald-900 hover:bg-emerald-50"
             >
               جست‌وجوی وسایل
-            </button>
-          </div>
-        ))}
-      <DraftContext.Provider
-        value={{
-          store: drafts,
-          user: identity.data,
-          signal: sessionSignal,
-          reauthenticate: onReauthenticate,
-        }}
-      >
+              </button>
+            </div>
+          ))}
         {children}
-      </DraftContext.Provider>
-    </div>
+      </div>
+    </DraftContext.Provider>
   );
 }
