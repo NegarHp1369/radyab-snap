@@ -1,4 +1,5 @@
 import { ApiError } from "../../api/client";
+import { ReservationPanel } from "../reservations/ReservationPanel";
 import { itemKindLabels } from "./useDriverReports";
 import { itemStatusLabels, useItem } from "./useItems";
 
@@ -47,7 +48,7 @@ export function ItemDetailPanel({
         <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-900">
           این وسیله پیدا نشد.
         </p>
-      ) : detail.isError ? (
+      ) : !detail.data || denied ? (
         <div role="alert" className="rounded-xl bg-red-50 p-4 text-red-900">
           {denied
             ? "برای مشاهدهٔ جزئیات وسیله دوباره با حساب کارشناس وارد شوید."
@@ -62,16 +63,29 @@ export function ItemDetailPanel({
         </div>
       ) : (
         <div className="space-y-4 rounded-xl border border-slate-200 p-4 text-sm">
-          <p className="flex flex-wrap items-center justify-between gap-2 font-bold">
-            <span>
-              وضعیت مرجع: <span>{itemStatusLabels[detail.data.status]}</span>
-            </span>
-            {detail.data.item_ids.length > 1 && (
-              <span className="text-emerald-800">
-                {detail.data.reports.length} گزارش ادغام‌شده در یک وسیله
+          {detail.isRefetchError ? (
+            <p role="alert" className="text-red-900">
+              وضعیت تازهٔ وسیله دریافت نشد.
+              <button
+                className="mx-2 underline"
+                type="button"
+                onClick={() => void detail.refetch()}
+              >
+                به‌روزرسانی وضعیت
+              </button>
+            </p>
+          ) : (
+            <p className="flex flex-wrap items-center justify-between gap-2 font-bold">
+              <span>
+                وضعیت مرجع: <span>{itemStatusLabels[detail.data.status]}</span>
               </span>
-            )}
-          </p>
+              {detail.data.item_ids.length > 1 && (
+                <span className="text-emerald-800">
+                  {detail.data.reports.length} گزارش ادغام‌شده در یک وسیله
+                </span>
+              )}
+            </p>
+          )}
 
           <ul className="space-y-3" aria-label="سابقهٔ گزارش‌ها">
             {detail.data.reports.map((report) => (
@@ -103,6 +117,18 @@ export function ItemDetailPanel({
             ))}
           </ul>
         </div>
+      )}
+      {detail.data && !denied && status !== 404 && (
+        <ReservationPanel
+          key={`${accountId}:${itemId}`}
+          accountId={accountId}
+          itemId={itemId}
+          available={detail.isSuccess && detail.data.status === "available"}
+          merged={detail.data.id !== itemId}
+          token={token}
+          sessionSignal={sessionSignal}
+          onReauthenticate={onReauthenticate}
+        />
       )}
     </section>
   );
