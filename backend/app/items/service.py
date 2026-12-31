@@ -1,16 +1,81 @@
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
 from secrets import token_hex
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import CTE, Row, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.accounts.schemas import Identity
-from app.models import DriverReport, Item, Vehicle
+from app.models import DriverReport, Item, Reservation, Vehicle
 
-from .schemas import DriverReportCreate, DriverReportResult, VehicleResult
+from .schemas import (
+    DriverReportCreate,
+    DriverReportResult,
+    ItemDetail,
+    ItemFilters,
+    ItemReport,
+    ItemReportDetail,
+    ItemStatus,
+    ItemSummary,
+    VehicleResult,
+)
 
 TRACKING_CODE_ATTEMPTS = 5
+# Several reads must agree on merges and reservations. Nothing is written.
+READ_SNAPSHOT = text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+
+
+@dataclass
+class _ItemGroup:
+    """A root item with every item merged into it, directly or through a chain."""
+
+    root_id: int
+    item_ids: list[int] = field(default_factory=list)
+    reports: list[Row] = field(default_factory=list)
+    live: set[str] = field(default_factory=set)
+
+    @property
+    def status(self) -> ItemStatus:
+        if "delivered" in self.live:
+            return "delivered"
+        return "reserved" if "active" in self.live else "available"
+
+    @property
+    def latest(self) -> datetime | None:
+        return max((report.found_at for report in self.reports), default=None)
+
+
+def _item_tree() -> CTE:
+    """Map each item to its root. Walking down from roots never enters a merge cycle."""
+    tree = (
+        select(Item.id, Item.id.label("root_id"))
+        .where(Item.merged_into_id.is_(None))
+        .cte("item_tree", recursive=True)
+    )
+    child = aliased(Item)
+    return tree.union_all(
+        select(child.id, tree.c.root_id).join(tree, child.merged_into_id == tree.c.id)
+    )
+
+
+def _report_fields(report: Row) -> dict[str, object]:
+    return {
+        "id": report.id,
+        "tracking_code": report.tracking_code,
+        "item_id": report.item_id,
+        "kind": report.kind,
+        "description": report.description,
+        "found_location": report.found_location,
+        "found_at": report.found_at,
+        "created_at": report.created_at,
+        "vehicle": VehicleResult(
+            id=report.vehicle_id, plate=report.plate, model=report.model, color=report.color
+        ),
+    }
 
 
 def _generate_tracking_code() -> str:
@@ -102,4 +167,105 @@ async def create_driver_report(
             model=vehicle_row.model,
             color=vehicle_row.color,
         ),
+    )
+
+
+async def _load_groups(db: AsyncSession, tree: CTE, root_ids: Sequence[int]) -> list[_ItemGroup]:
+    """Load members, reports and live reservations of each root, newest report first."""
+    if not root_ids:
+        return []
+    groups = {root_id: _ItemGroup(root_id) for root_id in root_ids}
+    members = await db.execute(
+        select(tree.c.id, tree.c.root_id).where(tree.c.root_id.in_(root_ids)).order_by(tree.c.id)
+    )
+    owner: dict[int, _ItemGroup] = {}
+    for member in members:
+        owner[member.id] = groups[member.root_id]
+        groups[member.root_id].item_ids.append(member.id)
+
+    reports = await db.execute(
+        select(
+            DriverReport.id,
+            DriverReport.tracking_code,
+            DriverReport.item_id,
+            DriverReport.kind,
+            DriverReport.description,
+            DriverReport.found_location,
+            DriverReport.found_at,
+            DriverReport.created_at,
+            DriverReport.private_mark,
+            Vehicle.id.label("vehicle_id"),
+            Vehicle.plate,
+            Vehicle.model,
+            Vehicle.color,
+        )
+        .join(Vehicle, Vehicle.id == DriverReport.vehicle_id)
+        .where(DriverReport.item_id.in_(owner))
+        .order_by(DriverReport.found_at, DriverReport.id)
+    )
+    for report in reports:
+        owner[report.item_id].reports.append(report)
+
+    # Cancelled reservations stay on their original item as history and do not change status.
+    live = await db.execute(
+        select(Reservation.item_id, Reservation.status).where(
+            Reservation.item_id.in_(owner), Reservation.status.in_(("active", "delivered"))
+        )
+    )
+    for reservation in live:
+        owner[reservation.item_id].live.add(reservation.status)
+
+    return sorted(
+        groups.values(),
+        key=lambda group: (group.latest is not None, group.latest, group.root_id),
+        reverse=True,
+    )
+
+
+async def search_items(db: AsyncSession, filters: ItemFilters) -> list[ItemSummary]:
+    """Report filters match any report of a merged group. Results never carry private marks."""
+    async with db.begin():
+        await db.execute(READ_SNAPSHOT)
+        tree = _item_tree()
+        statement = (
+            select(tree.c.root_id).join(DriverReport, DriverReport.item_id == tree.c.id).distinct()
+        )
+        if filters.tracking_code:
+            statement = statement.where(
+                DriverReport.tracking_code.icontains(filters.tracking_code, autoescape=True)
+            )
+        if filters.vehicle_id is not None:
+            statement = statement.where(DriverReport.vehicle_id == filters.vehicle_id)
+        if filters.kind:
+            statement = statement.where(DriverReport.kind == filters.kind)
+        groups = await _load_groups(db, tree, list(await db.scalars(statement)))
+    return [
+        ItemSummary(
+            id=group.root_id,
+            status=group.status,
+            item_ids=group.item_ids,
+            reports=[ItemReport(**_report_fields(report)) for report in group.reports],
+        )
+        for group in groups
+        if filters.status is None or group.status == filters.status
+    ]
+
+
+async def get_item(db: AsyncSession, item_id: int) -> ItemDetail:
+    """Resolve any merged ID to its root item and return every report of that root."""
+    async with db.begin():
+        await db.execute(READ_SNAPSHOT)
+        tree = _item_tree()
+        root_id = await db.scalar(select(tree.c.root_id).where(tree.c.id == item_id))
+        if root_id is None:
+            raise HTTPException(404, "Item not found")
+        [group] = await _load_groups(db, tree, [root_id])
+    return ItemDetail(
+        id=group.root_id,
+        status=group.status,
+        item_ids=group.item_ids,
+        reports=[
+            ItemReportDetail(**_report_fields(report), private_mark=report.private_mark)
+            for report in group.reports
+        ],
     )
