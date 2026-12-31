@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { App } from "../../App";
@@ -22,10 +23,13 @@ function login(role: "passenger" | "operator") {
   return signIn(role, 7);
 }
 
-function signIn(role: "passenger" | "operator", id: number) {
+function signIn(
+  role: "passenger" | "operator",
+  id: number,
+  request = vi.fn<typeof fetch>(),
+) {
   const user = { role, id, display_name: "آزمایشی" };
-  const request = vi
-    .fn<typeof fetch>()
+  request
     .mockResolvedValueOnce(
       Response.json({
         user,
@@ -89,7 +93,16 @@ it("shows confidential notes only after the operator selects a case", async () =
   await screen.findByText(note.body);
   expect(screen.getByLabelText("یادداشت داخلی")).toBeTruthy();
   expect(request.mock.calls[3][0]).toBe(apiPaths.notes(1));
-  fireEvent.click(screen.getByText("C-01"));
+  const row = screen.getByRole("button", { name: /^C-01/ });
+  expect(row.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    screen.getByRole("button", { name: "پذیرش پرونده C-01" }),
+  ).toBeTruthy();
+  fireEvent.click(row);
+  expect(row.getAttribute("aria-expanded")).toBe("false");
+  expect(
+    screen.queryByRole("button", { name: "پذیرش پرونده C-01" }),
+  ).toBeNull();
   expect(notesPanel()).toBeNull();
   expect(request).toHaveBeenCalledTimes(4);
 });
@@ -228,6 +241,275 @@ it("opens the waiting queue from the verified operator account and returns to dr
   expect(screen.getByRole("button", { name: "ثبت گزارش راننده" })).toBeTruthy();
 });
 
+const waiting = {
+  id: 42,
+  tracking_code: "C-42",
+  status: "waiting",
+  kind: "keys",
+  assignee: null,
+};
+
+const openingRequests = [
+  apiPaths.login,
+  apiPaths.me,
+  apiPaths.cases + "?status=waiting",
+  apiPaths.notes(waiting.id),
+];
+const acceptIndex = openingRequests.length;
+const afterAccept = acceptIndex + 1;
+
+async function openWaitingCase() {
+  const request = login("operator");
+  const entry = await screen.findByRole("button", { name: "پرونده‌ها" });
+  request
+    .mockResolvedValueOnce(Response.json([waiting]))
+    .mockResolvedValueOnce(Response.json([]));
+  fireEvent.click(entry);
+  const row = await screen.findByRole("button", { name: /C-42/ });
+  expect(screen.queryByRole("button", { name: /^پذیرش پرونده/ })).toBeNull();
+  fireEvent.click(row);
+  await screen.findByLabelText("یادداشت داخلی");
+  expect(request.mock.calls.map(([url]) => url)).toEqual(openingRequests);
+  expect(row.getAttribute("aria-pressed")).toBe("true");
+  const action = screen.getByRole("button", { name: "پذیرش پرونده C-42" });
+  expect(row.contains(action)).toBe(false);
+  return { request, action };
+}
+
+function pendingResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it("lets a verified operator accept a selected waiting case from the dashboard", async () => {
+  const { request, action } = await openWaitingCase();
+  const pending = pendingResponse();
+  request
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(
+      Response.json([
+        { ...waiting, status: "in_progress", assignee: "آزمایشی" },
+      ]),
+    );
+  fireEvent.click(action);
+  fireEvent.click(action);
+  const busy = await screen.findByRole("button", {
+    name: "در حال پذیرش… C-42",
+  });
+  expect(busy.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(busy);
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(afterAccept));
+  const [path, options] = request.mock.calls[acceptIndex];
+  expect(path).toBe(apiPaths.accept(42));
+  expect(options?.method).toBe("POST");
+  expect(options?.body).toBeUndefined();
+  const headers = new Headers(options?.headers);
+  expect(headers.get("Authorization")).toBe("Bearer test-session-7");
+  expect(headers.get("Idempotency-Key")).toMatch(
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i,
+  );
+  expect(screen.getByText("C-42")).toBeTruthy();
+  pending.resolve(
+    Response.json({ case_id: 42, operator_id: 7, status: "in_progress" }),
+  );
+  await screen.findByText("پرونده‌ای پیدا نشد.");
+  expect(screen.queryByRole("button", { name: /C-42/ })).toBeNull();
+  expect(notesPanel()).toBeNull();
+  expect(screen.getByText(/پرونده را پذیرفتید/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "پرونده‌های من" }));
+  await screen.findByRole("button", { name: /C-42.*آزمایشی/ });
+  expect(screen.queryByText("پذیرش پرونده")).toBeNull();
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    ...openingRequests,
+    apiPaths.accept(42),
+    apiPaths.cases + "?status=waiting",
+    apiPaths.cases + "?status=in_progress&mine=true",
+  ]);
+});
+
+it("keeps conflict feedback after refresh and never assigns the case to the loser", async () => {
+  const { request, action } = await openWaitingCase();
+  request
+    .mockResolvedValueOnce(
+      Response.json({ detail: "Case is no longer available" }, { status: 409 }),
+    )
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json([]));
+  fireEvent.click(action);
+  await screen.findByText("پرونده‌ای پیدا نشد.");
+  expect(notesPanel()).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("کارشناس دیگری");
+  expect(screen.queryByText("C-42")).toBeNull();
+  expect(screen.queryByText(/پذیرفتید/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "پرونده‌های من" }));
+  await screen.findByText("پرونده‌ای پیدا نشد.");
+  expect(screen.queryByText("C-42")).toBeNull();
+  expect(request.mock.calls.slice(acceptIndex).map(([url]) => url)).toEqual([
+    apiPaths.accept(42),
+    apiPaths.cases + "?status=waiting",
+    apiPaths.cases + "?status=in_progress&mine=true",
+  ]);
+});
+
+it("replaces a first My Cases read that started before the acceptance committed", async () => {
+  const { request, action } = await openWaitingCase();
+  const acceptance = pendingResponse();
+  const stale = pendingResponse();
+  request
+    .mockReturnValueOnce(acceptance.promise)
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(
+      Response.json([
+        { ...waiting, status: "in_progress", assignee: "آزمایشی" },
+      ]),
+    );
+  fireEvent.click(action);
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(afterAccept));
+  fireEvent.click(screen.getByRole("button", { name: "پرونده‌های من" }));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(afterAccept + 1));
+  expect(screen.queryByRole("button", { name: /C-42/ })).toBeNull();
+  acceptance.resolve(
+    Response.json({ case_id: 42, operator_id: 7, status: "in_progress" }),
+  );
+  await waitFor(() =>
+    expect(request.mock.calls[afterAccept][1]?.signal?.aborted).toBe(true),
+  );
+  await screen.findByRole("button", { name: /C-42.*آزمایشی/ });
+  await act(async () => stale.resolve(Response.json([])));
+  expect(screen.getByRole("button", { name: /C-42/ })).toBeTruthy();
+  const mine = apiPaths.cases + "?status=in_progress&mine=true";
+  expect(request.mock.calls.slice(afterAccept).map(([url]) => url)).toEqual([
+    mine,
+    mine,
+  ]);
+});
+
+it("leaves the unrelated Closed tab alone when a late acceptance succeeds", async () => {
+  const { request, action } = await openWaitingCase();
+  const acceptance = pendingResponse();
+  request
+    .mockReturnValueOnce(acceptance.promise)
+    .mockResolvedValueOnce(Response.json([]));
+  fireEvent.click(action);
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(afterAccept));
+  fireEvent.click(screen.getByRole("button", { name: "بسته‌شده" }));
+  await screen.findByText("پرونده‌ای پیدا نشد.");
+  await act(async () =>
+    acceptance.resolve(
+      Response.json({ case_id: 42, operator_id: 7, status: "in_progress" }),
+    ),
+  );
+  expect(request.mock.calls.slice(afterAccept).map(([url]) => url)).toEqual([
+    apiPaths.cases + "?status=closed",
+  ]);
+  expect(screen.queryByText(/پذیرفتید/)).toBeNull();
+});
+
+it("leaves a pending Closed read intact after a late conflict", async () => {
+  const { request, action } = await openWaitingCase();
+  const acceptance = pendingResponse();
+  const closed = pendingResponse();
+  request
+    .mockReturnValueOnce(acceptance.promise)
+    .mockReturnValueOnce(closed.promise);
+  fireEvent.click(action);
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(afterAccept));
+  fireEvent.click(screen.getByRole("button", { name: "بسته‌شده" }));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(afterAccept + 1));
+  await act(async () =>
+    acceptance.resolve(
+      Response.json({ detail: "Case is no longer available" }, { status: 409 }),
+    ),
+  );
+  expect(request.mock.calls[afterAccept][1]?.signal?.aborted).toBe(false);
+  closed.resolve(Response.json([]));
+  await screen.findByText("پرونده‌ای پیدا نشد.");
+  expect(request).toHaveBeenCalledTimes(afterAccept + 1);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("does not load cases or offer acceptance before signing in", () => {
+  window.history.replaceState(null, "", "/cases");
+  const request = vi.fn<typeof fetch>();
+  vi.stubGlobal("fetch", request);
+  render(<App />, { wrapper: ApiProvider });
+  expect(screen.getByRole("button", { name: "ورود" })).toBeTruthy();
+  expect(screen.queryByText("پذیرش پرونده")).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("returns to login after an expired acceptance session", async () => {
+  const { request, action } = await openWaitingCase();
+  request.mockResolvedValueOnce(Response.json({}, { status: 401 }));
+  fireEvent.click(action);
+  await screen.findByLabelText("نام کاربری");
+  expect(screen.getByRole("status").textContent).toContain(
+    "نشست شما پایان یافت",
+  );
+  expect(screen.queryByText("C-42")).toBeNull();
+  expect(request).toHaveBeenCalledTimes(afterAccept);
+});
+
+it.each([200, 401, 409])(
+  "isolates an outstanding acceptance from the next login on the same case (HTTP %i)",
+  async (status) => {
+    const { request, action } = await openWaitingCase();
+    const pending = pendingResponse();
+    request
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(Response.json({ status: "ok" }));
+    fireEvent.click(action);
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(afterAccept));
+    const first = request.mock.calls[acceptIndex][1];
+    fireEvent.click(screen.getByRole("button", { name: "خروج از حساب" }));
+    await screen.findByLabelText("نام کاربری");
+    expect(first?.signal?.aborted).toBe(true);
+    signIn("operator", 8, request);
+    request
+      .mockResolvedValueOnce(Response.json([waiting]))
+      .mockResolvedValueOnce(Response.json([]));
+    fireEvent.click(await screen.findByText("C-42"));
+    await screen.findByLabelText("یادداشت داخلی");
+    await act(async () =>
+      pending.resolve(
+        status === 200
+          ? Response.json({
+              case_id: 42,
+              operator_id: 7,
+              status: "in_progress",
+            })
+          : Response.json(
+              {
+                detail:
+                  status === 409 ? "Case is no longer available" : "Expired",
+              },
+              { status },
+            ),
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/پذیرفتید/)).toBeNull();
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      ...openingRequests,
+      apiPaths.accept(42),
+      apiPaths.logout,
+      ...openingRequests,
+    ]);
+    request.mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    fireEvent.click(screen.getByRole("button", { name: "پذیرش پرونده C-42" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("اجازه");
+    const last = new Headers(request.mock.calls.at(-1)?.[1]?.headers);
+    expect(last.get("Authorization")).toBe("Bearer test-session-8");
+    expect(last.get("Idempotency-Key")).not.toBe(
+      new Headers(first?.headers).get("Idempotency-Key"),
+    );
+  },
+);
+
 it.each(["/", "/cases"])(
   "only renders passenger trips at %s for a passenger",
   async (path) => {
@@ -238,6 +520,7 @@ it.each(["/", "/cases"])(
     expect(screen.queryByLabelText("یادداشت داخلی")).toBeNull();
     expect(screen.queryByText("پرونده‌ها")).toBeNull();
     expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByText("پذیرش پرونده")).toBeNull();
     expect(request.mock.calls.map(([url]) => url)).toEqual([
       apiPaths.login,
       apiPaths.me,

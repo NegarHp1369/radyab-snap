@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
+import { AcceptCaseAction, AcceptanceFeedback } from "./AcceptCaseAction";
 
 const tabs = [
   ["waiting", "در انتظار"],
@@ -21,9 +22,19 @@ type Summary = {
   id: number;
   tracking_code: string;
   kind: keyof typeof kinds;
-  status: Tab;
+  status: Tab | "ai_active";
   assignee: string | null;
 };
+
+function canAccept(row: Summary) {
+  return (
+    row.status === "waiting" &&
+    row.assignee === null &&
+    Number.isSafeInteger(row.id) &&
+    row.id > 0
+  );
+}
+
 type Props = {
   accountId: number;
   token: string;
@@ -57,6 +68,10 @@ function Queue({
   }, [term, debouncing]);
   const [kind, setKind] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
+  const [feedbackCase, setFeedbackCase] = useState<Pick<
+    Summary,
+    "id" | "tracking_code"
+  > | null>(null);
   const params = new URLSearchParams({ status: tab });
   if (tab === "in_progress") params.set("mine", "true");
   if (term) params.set("q", term);
@@ -83,10 +98,17 @@ function Queue({
     !rows.some((row) => row.id === selected);
   useEffect(() => {
     if (!removed) return;
+    // A queue refresh can remove the row before its result has been read.
     setSelected(null);
     onSelect?.(null);
   }, [removed, onSelect]);
-  function select(id: number | null) {
+  function select(row: Summary | null) {
+    const id = row?.id ?? null;
+    setFeedbackCase(
+      row && tab === "waiting" && canAccept(row)
+        ? { id: row.id, tracking_code: row.tracking_code }
+        : null,
+    );
     if (id === selected) return;
     setSelected(id);
     onSelect?.(id);
@@ -163,6 +185,13 @@ function Queue({
           پاک کردن فیلترها
         </button>
       </div>
+      {feedbackCase && (
+        <AcceptanceFeedback
+          accountId={accountId}
+          caseId={feedbackCase.id}
+          trackingCode={feedbackCase.tracking_code}
+        />
+      )}
       {debouncing || query.isPending ? (
         <p role="status">در حال دریافت پرونده‌ها…</p>
       ) : error === 422 ? (
@@ -197,7 +226,7 @@ function Queue({
                 type="button"
                 aria-pressed={selected === row.id}
                 aria-expanded={renderSelectedCase && selected === row.id}
-                onClick={() => select(selected === row.id ? null : row.id)}
+                onClick={() => select(selected === row.id ? null : row)}
                 className="w-full rounded-xl border border-slate-200 p-4 text-start aria-pressed:border-emerald-700 aria-pressed:bg-emerald-50"
               >
                 <span className="flex flex-wrap justify-between gap-2 font-bold">
@@ -212,11 +241,28 @@ function Queue({
                       ? "در حال رسیدگی"
                       : row.status === "waiting"
                         ? "در انتظار"
-                        : "بسته‌شده"}
+                        : row.status === "ai_active"
+                          ? "گفت‌وگو با دستیار"
+                          : "بسته‌شده"}
                   </span>
                   <span>{row.assignee ?? "بدون کارشناس"}</span>
                 </span>
               </button>
+              {selected === row.id && tab === "waiting" && canAccept(row) && (
+                <div className="mt-2">
+                  <AcceptCaseAction
+                    accountId={accountId}
+                    caseId={row.id}
+                    token={token}
+                    sessionSignal={sessionSignal}
+                    onReauthenticate={onReauthenticate}
+                    panel={{
+                      trackingCode: row.tracking_code,
+                      refreshing: query.isFetching,
+                    }}
+                  />
+                </div>
+              )}
               {selected === row.id && renderSelectedCase?.(row.id)}
             </li>
           ))}
