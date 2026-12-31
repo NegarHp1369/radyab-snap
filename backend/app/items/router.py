@@ -13,13 +13,14 @@ from .schemas import (
     ItemDetail,
     ItemError,
     ItemFilters,
+    ItemMatch,
     ItemSummary,
     VehicleResult,
 )
 from .service import create_driver_report as record_driver_report
 from .service import get_item as fetch_item
 from .service import list_vehicles as fetch_vehicles
-from .service import search_items
+from .service import match_cases, search_items
 
 router = APIRouter(tags=["Found items"])
 INVALID_DRIVER_REPORT_INPUT = "Invalid driver report input"
@@ -104,9 +105,23 @@ async def get_item(
     return await fetch_item(db, id)
 
 
-@router.get("/items/{id}/matches", status_code=501)
-async def list_matches(id: int) -> Pending:
-    return Pending()
+@router.get(
+    "/items/{id}/matches",
+    responses={
+        401: {"model": ItemError, "description": "Invalid session"},
+        403: {"model": ItemError, "description": "Operators only"},
+        404: {"model": ItemError, "description": "Item not found"},
+    },
+)
+async def list_matches(
+    id: Annotated[int, Path(gt=0, lt=2**63)],
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+) -> list[ItemMatch]:
+    del operator
+    response.headers["Cache-Control"] = "no-store"
+    return await match_cases(db, id)
 
 
 @router.post("/items/{id}/merge", status_code=501)

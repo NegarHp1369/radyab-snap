@@ -41,6 +41,36 @@ export type ItemDetail = {
   reports: ItemReportDetail[];
 };
 
+export type ItemMatch = {
+  case_id: number;
+  tracking_code: string;
+  kind: ItemKind;
+  vehicle: Vehicle;
+  trip_ended_at: string;
+  passenger_text: string;
+  report_codes: string[];
+  reason: string;
+};
+
+export function useItemMatches(
+  accountId: number,
+  token: string,
+  sessionSignal: AbortSignal,
+  itemId: number,
+) {
+  const path = apiPaths.matches(itemId);
+  return useQuery({
+    queryKey: [accountId, path],
+    queryFn: ({ signal }) =>
+      apiJson<ItemMatch[]>(path, {
+        token,
+        signal: AbortSignal.any([signal, sessionSignal]),
+      }),
+    gcTime: 0,
+    networkMode: "always",
+  });
+}
+
 export type ItemFilters = {
   trackingCode: string;
   vehicleId: string;

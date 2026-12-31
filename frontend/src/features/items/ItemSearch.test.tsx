@@ -57,6 +57,7 @@ const independent = {
 function defaultFetch(url: string): Response {
   if (url === "/api/v1/vehicles") return Response.json(vehicles);
   if (url === "/api/v1/items/10") return Response.json(mergedDetail);
+  if (url === "/api/v1/items/10/matches") return Response.json([]);
   return Response.json([merged, independent]);
 }
 
@@ -152,6 +153,56 @@ it("opens item details with private marks and keeps filters when returning", asy
   expect((screen.getByLabelText("کد گزارش") as HTMLInputElement).value).toBe(
     "F-71",
   );
+});
+
+it("compares a passenger report against the matching driver reports without merging", async () => {
+  const match = {
+    case_id: 7,
+    tracking_code: "C-01",
+    vehicle: vehicles[0],
+    kind: "earbud_case",
+    trip_ended_at: "2026-01-10T11:00:00Z",
+    passenger_text: "کیس سفیدم را روی صندلی جا گذاشتم.",
+    report_codes: ["F-71", "F-82"],
+    reason: "خودرو و نوع وسیله یکسان‌اند. فاصلهٔ زمانی: ۱۰ دقیقه.",
+  };
+  const { request } = setup((url) =>
+    url === "/api/v1/items/10/matches"
+      ? Response.json([match])
+      : defaultFetch(url),
+  );
+  await screen.findByText("F-71");
+  fireEvent.click(screen.getAllByRole("button", { name: "مشاهدهٔ جزئیات" })[0]);
+  const list = await screen.findByRole("list", { name: "پرونده‌های مشابه" });
+  expect(list.children).toHaveLength(1);
+  expect(list.textContent).toContain("C-01");
+  expect(list.textContent).toContain("DEMO-01");
+  expect(list.textContent).toContain("F-71");
+  expect(list.textContent).toContain("F-82");
+  expect(list.textContent).toContain(match.passenger_text);
+  expect(list.textContent).toContain(match.reason);
+  expect(list.querySelector("time")?.dateTime).toBe(match.trip_ended_at);
+  expect(list.textContent).not.toContain("لولا");
+  expect(screen.queryByRole("button", { name: /ادغام/ })).toBeNull();
+  expect(
+    request.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET"),
+  ).toBe(true);
+});
+
+it("retries matches independently and keeps the report when there are no matches", async () => {
+  let failed = true;
+  setup((url) =>
+    failed && url.endsWith("/matches")
+      ? Response.json({ detail: "error" }, { status: 500 })
+      : defaultFetch(url),
+  );
+  await screen.findByText("F-71");
+  fireEvent.click(screen.getAllByRole("button", { name: "مشاهدهٔ جزئیات" })[0]);
+  const alert = await screen.findByRole("alert");
+  failed = false;
+  fireEvent.click(within(alert).getByRole("button", { name: "تلاش دوباره" }));
+  expect(await screen.findByText("پروندهٔ مشابهی پیدا نشد.")).toBeTruthy();
+  expect(screen.getByText("خراش کوچک کنار لولا")).toBeTruthy();
 });
 
 it("shows not found state when item detail returns 404", async () => {

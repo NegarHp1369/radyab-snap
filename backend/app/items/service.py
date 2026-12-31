@@ -10,13 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.accounts.schemas import Identity
-from app.models import DriverReport, Item, Reservation, Vehicle
+from app.models import Case, DriverReport, Item, Message, Reservation, Trip, Vehicle
 
 from .schemas import (
     DriverReportCreate,
     DriverReportResult,
     ItemDetail,
     ItemFilters,
+    ItemMatch,
     ItemReport,
     ItemReportDetail,
     ItemStatus,
@@ -251,14 +252,83 @@ async def search_items(db: AsyncSession, filters: ItemFilters) -> list[ItemSumma
     ]
 
 
+async def _root_id(db: AsyncSession, tree: CTE, item_id: int) -> int:
+    root_id = await db.scalar(select(tree.c.root_id).where(tree.c.id == item_id))
+    if root_id is None:
+        raise HTTPException(404, "Item not found")
+    return root_id
+
+
+async def match_cases(db: AsyncSession, item_id: int) -> list[ItemMatch]:
+    """Compare opening reports across assignees without granting access to the chat."""
+    async with db.begin():
+        await db.execute(READ_SNAPSHOT)
+        tree = _item_tree()
+        root_id = await _root_id(db, tree, item_id)
+        delay = DriverReport.found_at - Trip.ended_at
+        rows = await db.execute(
+            select(
+                Case.id.label("case_id"),
+                Case.tracking_code,
+                Case.kind,
+                Vehicle.id.label("vehicle_id"),
+                Vehicle.plate,
+                Vehicle.model,
+                Vehicle.color,
+                Trip.ended_at,
+                Message.body,
+                DriverReport.tracking_code.label("report_code"),
+                delay.label("delay"),
+            )
+            .select_from(tree)
+            .join(DriverReport, DriverReport.item_id == tree.c.id)
+            .join(Vehicle, Vehicle.id == DriverReport.vehicle_id)
+            .join(Trip, Trip.vehicle_id == Vehicle.id)
+            .join(Case, Case.trip_id == Trip.id)
+            .join(Message, Message.case_id == Case.id)
+            .where(
+                tree.c.root_id == root_id,
+                Trip.ended_at <= DriverReport.found_at,
+                Case.kind == DriverReport.kind,
+                Case.status != "closed",
+                Message.seq_no == 1,
+                Message.sender == "passenger",
+                Message.author_id == Trip.passenger_id,
+                Message.status == "complete",
+            )
+            .order_by(delay, Case.id, DriverReport.id)
+        )
+
+    matches: dict[int, ItemMatch] = {}
+    for row in rows:
+        if row.case_id not in matches:
+            minutes = int(row.delay.total_seconds() // 60)
+            elapsed = f"{minutes} دقیقه" if minutes else "کمتر از یک دقیقه"
+            matches[row.case_id] = ItemMatch(
+                case_id=row.case_id,
+                tracking_code=row.tracking_code,
+                kind=row.kind,
+                vehicle=VehicleResult(
+                    id=row.vehicle_id, plate=row.plate, model=row.model, color=row.color
+                ),
+                trip_ended_at=row.ended_at,
+                passenger_text=row.body,
+                report_codes=[],
+                reason=(
+                    f"خودرو و نوع وسیله یکسان‌اند. فاصلهٔ پایان سفر تا نزدیک‌ترین "
+                    f"زمان پیدایش: {elapsed}."
+                ),
+            )
+        matches[row.case_id].report_codes.append(row.report_code)
+    return list(matches.values())
+
+
 async def get_item(db: AsyncSession, item_id: int) -> ItemDetail:
     """Resolve any merged ID to its root item and return every report of that root."""
     async with db.begin():
         await db.execute(READ_SNAPSHOT)
         tree = _item_tree()
-        root_id = await db.scalar(select(tree.c.root_id).where(tree.c.id == item_id))
-        if root_id is None:
-            raise HTTPException(404, "Item not found")
+        root_id = await _root_id(db, tree, item_id)
         [group] = await _load_groups(db, tree, [root_id])
     return ItemDetail(
         id=group.root_id,
