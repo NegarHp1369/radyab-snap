@@ -1,6 +1,6 @@
 import { ApiError } from "../../api/client";
 import { itemKindLabels } from "./useDriverReports";
-import { itemStatusLabels, useItem } from "./useItems";
+import { itemStatusLabels, useItem, useItemMatches } from "./useItems";
 
 const dateTime = new Intl.DateTimeFormat("fa-IR", {
   dateStyle: "medium",
@@ -102,7 +102,91 @@ export function ItemDetailPanel({
               </li>
             ))}
           </ul>
+          <MatchingCases
+            accountId={accountId}
+            token={token}
+            sessionSignal={sessionSignal}
+            itemId={detail.data.id}
+            onReauthenticate={onReauthenticate}
+          />
         </div>
+      )}
+    </section>
+  );
+}
+
+function MatchingCases({
+  accountId,
+  token,
+  sessionSignal,
+  itemId,
+  onReauthenticate,
+}: Omit<Props, "onBack">) {
+  const matches = useItemMatches(accountId, token, sessionSignal, itemId);
+  const status =
+    matches.error instanceof ApiError ? matches.error.status : null;
+  const denied = status === 401 || status === 403;
+
+  return (
+    <section className="space-y-3 border-t border-slate-200 pt-4">
+      <h3 className="text-base font-bold">پرونده‌های مشابه</h3>
+      {matches.isPending ? (
+        <p role="status">در حال بررسی پرونده‌ها…</p>
+      ) : matches.isError ? (
+        <div role="alert" className="rounded-xl bg-red-50 p-3 text-red-900">
+          {denied
+            ? "برای دیدن پیشنهادها دوباره با حساب کارشناس وارد شوید."
+            : "دریافت پرونده‌های مشابه انجام نشد."}
+          <button
+            type="button"
+            className="mx-2 underline"
+            onClick={denied ? onReauthenticate : () => void matches.refetch()}
+          >
+            {denied ? "ورود دوباره" : "تلاش دوباره"}
+          </button>
+        </div>
+      ) : matches.data.length === 0 ? (
+        <p role="status">پروندهٔ مشابهی پیدا نشد.</p>
+      ) : (
+        <>
+          <p className="text-slate-600">
+            شباهت به‌تنهایی برای ادغام گزارش‌ها کافی نیست.
+          </p>
+          <ul aria-label="پرونده‌های مشابه" className="space-y-3">
+            {matches.data.map((match) => (
+              <li
+                key={match.case_id}
+                className="space-y-2 rounded-xl border border-emerald-200 p-3 leading-6"
+              >
+                <div className="flex flex-wrap justify-between gap-2 font-bold">
+                  <bdi dir="ltr">{match.tracking_code}</bdi>
+                  <span>{itemKindLabels[match.kind]}</span>
+                </div>
+                <p>
+                  خودرو: {match.vehicle.model}، {match.vehicle.color} (
+                  <bdi dir="ltr">{match.vehicle.plate}</bdi>)
+                </p>
+                <p>
+                  پایان سفر:{" "}
+                  <time dateTime={match.trip_ended_at}>
+                    {dateTime.format(new Date(match.trip_ended_at))}
+                  </time>
+                </p>
+                <p className="whitespace-pre-wrap wrap-anywhere">
+                  پیام اول مسافر: {match.passenger_text}
+                </p>
+                <p className="rounded-lg bg-emerald-50 p-2 text-emerald-950">
+                  <strong>دلیل پیشنهاد: </strong>
+                  {match.reason}
+                  <span className="block">
+                    گزارش‌های مرتبط:{" "}
+                    <bdi dir="ltr">{match.report_codes.join("، ")}</bdi>
+                  </span>
+                </p>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </section>
   );

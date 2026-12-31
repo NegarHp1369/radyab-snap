@@ -88,6 +88,17 @@ class ItemDetail(BaseModel):
     reports: list[ItemReportDetail]
 
 
+class ItemMatch(BaseModel):
+    case_id: int
+    tracking_code: str
+    kind: ItemKind
+    vehicle: VehicleResult
+    trip_ended_at: AwareDatetime
+    passenger_text: str
+    report_codes: list[str]
+    reason: str
+
+
 class DriverReportResult(BaseModel):
     id: int
     tracking_code: str
