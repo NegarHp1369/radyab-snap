@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.schemas import Identity
+from app.accounts.service import invalid_credentials
 from app.models import AIRequest, Case, CaseEvent, Message, Trip, User
 
 from .schemas import ChatInput, MessageResult, OpenCase, OpenedCase, RetryResult
@@ -33,8 +34,11 @@ async def _authorized_case(db: AsyncSession, case_id: int, user: Identity, *, wr
     if user.role == "passenger" and passenger_id != user.id:
         raise HTTPException(status_code=404, detail="Case not found")
 
-    if user.role == "operator" and operator_id != user.id:
-        raise HTTPException(status_code=404, detail="Case not found")
+    if user.role == "operator":
+        if case.operator_id != user.id:
+            raise HTTPException(status_code=404, detail="Case not found")
+        if write and case.status != "in_progress":
+            raise HTTPException(409, "Case is not writable")
 
     return case, operator_id, operator_name
 
@@ -216,6 +220,16 @@ async def post_message(
     db: AsyncSession, case_id: int, user: Identity, payload: ChatInput
 ) -> MessageResult:
     async with db.begin():
+        if user.role == "operator":
+            # Authentication used a separate transaction. Lock the account before
+            # the case, as in acceptance, and recheck both even for a replay.
+            active = await db.scalar(
+                sa.select(User.id)
+                .where(User.id == user.id, User.is_active, User.role == "operator")
+                .with_for_update(read=True)
+            )
+            if active is None:
+                raise invalid_credentials()
         case, _, _ = await _authorized_case(db, case_id, user, write=True)
         existing = await db.scalar(
             sa.select(Message).where(
@@ -228,7 +242,7 @@ async def post_message(
             if existing.body != payload.body:
                 raise HTTPException(409, "Message ID conflict")
             return MessageResult.model_validate(existing, from_attributes=True)
-        if case.status == "closed" or (user.role == "operator" and case.status != "in_progress"):
+        if case.status == "closed":
             raise HTTPException(409, "Case is not writable")
         message = await append_human_message(db, case, user, payload)
         return MessageResult.model_validate(message, from_attributes=True)

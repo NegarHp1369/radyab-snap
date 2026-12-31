@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
 import { AcceptCaseAction, AcceptanceFeedback } from "./AcceptCaseAction";
+import { OperatorReply } from "./OperatorReply";
 
 const tabs = [
   ["waiting", "در انتظار"],
@@ -68,6 +69,7 @@ function Queue({
   }, [term, debouncing]);
   const [kind, setKind] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
+  const [replyUnavailable, setReplyUnavailable] = useState(false);
   const [feedbackCase, setFeedbackCase] = useState<Pick<
     Summary,
     "id" | "tracking_code"
@@ -99,10 +101,13 @@ function Queue({
   useEffect(() => {
     if (!removed) return;
     // A queue refresh can remove the row before its result has been read.
+    // User navigation and filter changes clear the selection via select().
+    if (tab === "in_progress") setReplyUnavailable(true);
     setSelected(null);
     onSelect?.(null);
-  }, [removed, onSelect]);
+  }, [removed, tab, onSelect]);
   function select(row: Summary | null) {
+    setReplyUnavailable(false);
     const id = row?.id ?? null;
     setFeedbackCase(
       row && tab === "waiting" && canAccept(row)
@@ -192,6 +197,12 @@ function Queue({
           trackingCode={feedbackCase.tracking_code}
         />
       )}
+      {replyUnavailable && (
+        <p role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-950">
+          امکان ارسال پیام به این پرونده را ندارید. ممکن است مسئول پرونده تغییر
+          کرده یا پرونده بسته شده باشد. پیش‌نویس شما محفوظ است.
+        </p>
+      )}
       {debouncing || query.isPending ? (
         <p role="status">در حال دریافت پرونده‌ها…</p>
       ) : error === 422 ? (
@@ -263,6 +274,17 @@ function Queue({
                   />
                 </div>
               )}
+              {selected === row.id &&
+                tab === "in_progress" &&
+                row.status === "in_progress" &&
+                !replyUnavailable && (
+                  <OperatorReply
+                    accountId={accountId}
+                    caseId={row.id}
+                    token={token}
+                    onUnavailable={() => setReplyUnavailable(true)}
+                  />
+                )}
               {selected === row.id && renderSelectedCase?.(row.id)}
             </li>
           ))}
