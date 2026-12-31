@@ -259,8 +259,8 @@ async def _root_id(db: AsyncSession, tree: CTE, item_id: int) -> int:
     return root_id
 
 
-async def match_cases(db: AsyncSession, operator: Identity, item_id: int) -> list[ItemMatch]:
-    """Rank open cases by the shortest delay from trip end to a matching discovery."""
+async def match_cases(db: AsyncSession, item_id: int) -> list[ItemMatch]:
+    """Compare opening reports across assignees without granting access to the chat."""
     async with db.begin():
         await db.execute(READ_SNAPSHOT)
         tree = _item_tree()
@@ -291,7 +291,6 @@ async def match_cases(db: AsyncSession, operator: Identity, item_id: int) -> lis
                 Trip.ended_at <= DriverReport.found_at,
                 Case.kind == DriverReport.kind,
                 Case.status != "closed",
-                Case.operator_id.is_(None) | (Case.operator_id == operator.id),
                 Message.seq_no == 1,
                 Message.sender == "passenger",
                 Message.author_id == Trip.passenger_id,

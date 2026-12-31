@@ -14,7 +14,17 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select, update
 
 from app.main import create_app
-from app.models import Case, DriverReport, Item, Message, Reservation, Trip, User, Vehicle
+from app.models import (
+    Case,
+    CaseEvent,
+    DriverReport,
+    Item,
+    Message,
+    Reservation,
+    Trip,
+    User,
+    Vehicle,
+)
 from app.settings import Settings
 
 ITEMS = "/api/v1/items"
@@ -30,6 +40,7 @@ REPORTS = [
 class Scenario:
     client: AsyncClient
     operator: dict[str, str] = field(repr=False)
+    other_operator: dict[str, str] = field(repr=False)
     passenger: dict[str, str] = field(repr=False)
     operator_id: int
     passenger_id: int
@@ -104,7 +115,7 @@ async def scenario(app: FastAPI) -> AsyncIterator[Scenario]:
             items[1].merged_at = START + timedelta(hours=6)
 
         headers = []
-        for user in (operator, passenger):
+        for user in (operator, passenger, other_operator):
             login = await client.post(
                 "/api/v1/auth/login", json={"username": user.username, "password": password}
             )
@@ -115,6 +126,7 @@ async def scenario(app: FastAPI) -> AsyncIterator[Scenario]:
                 client=client,
                 operator=headers[0],
                 passenger=headers[1],
+                other_operator=headers[2],
                 operator_id=operator.id,
                 passenger_id=passenger.id,
                 other_operator_id=other_operator.id,
@@ -135,6 +147,7 @@ async def scenario(app: FastAPI) -> AsyncIterator[Scenario]:
                 await db.execute(delete(Reservation).where(Reservation.item_id.in_(item_ids)))
                 cases = select(Case.id).where(Case.trip_id.in_(trips))
                 await db.execute(delete(Message).where(Message.case_id.in_(cases)))
+                await db.execute(delete(CaseEvent).where(CaseEvent.case_id.in_(cases)))
                 await db.execute(delete(Case).where(Case.trip_id.in_(trips)))
                 await db.execute(delete(Trip).where(Trip.passenger_id.in_(passenger_ids)))
                 await db.execute(delete(DriverReport).where(DriverReport.item_id.in_(item_ids)))
@@ -304,7 +317,87 @@ async def test_matches_compare_trips_with_each_report_once_per_case(
             .where(Case.id == remaining["case_id"])
             .values(operator_id=scenario.other_operator_id)
         )
+    assert await matches(scenario.root_item) == [remaining]
+    async with app.state.sessions.begin() as db:
+        await db.execute(
+            update(Case)
+            .where(Case.id == remaining["case_id"])
+            .values(status="closed", closed_at=datetime.now(UTC))
+        )
     assert await matches(scenario.root_item) == []
+
+
+async def test_both_operators_can_compare_claims_after_acceptance(
+    app: FastAPI, scenario: Scenario
+) -> None:
+    claims: dict[int, str] = {}
+    async with app.state.sessions.begin() as db:
+        for hour, passenger_id in enumerate(
+            (scenario.passenger_id, scenario.second_passenger_id), start=1
+        ):
+            trip = Trip(
+                passenger_id=passenger_id,
+                vehicle_id=scenario.first_vehicle,
+                origin="آزادی",
+                destination="ونک",
+                ended_at=START + timedelta(hours=hour),
+            )
+            db.add(trip)
+            await db.flush()
+            case = Case(
+                trip_id=trip.id,
+                tracking_code=f"{scenario.prefix}-{hour}",
+                kind="earbud_case",
+                status="waiting",
+                chat_version=1,
+            )
+            db.add(case)
+            await db.flush()
+            claims[case.id] = f"گزارش مسافر {hour}"
+            db.add(
+                Message(
+                    case_id=case.id,
+                    author_id=passenger_id,
+                    client_message_id=uuid4(),
+                    seq_no=1,
+                    sender="passenger",
+                    body=claims[case.id],
+                    status="complete",
+                    finished_at=trip.ended_at,
+                )
+            )
+
+    first, second = claims
+    assignments = [(scenario.operator, first), (scenario.other_operator, second)]
+    for headers, case_id in assignments:
+        accepted = await scenario.client.post(
+            f"/api/v1/cases/{case_id}/accept",
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert accepted.status_code == 200
+        follow_up = await scenario.client.post(
+            f"/api/v1/cases/{case_id}/messages",
+            headers=headers,
+            json={"client_message_id": str(uuid4()), "body": "پاسخ بعدی کارشناس"},
+        )
+        assert follow_up.status_code == 200
+
+    for headers, own_id in assignments:
+        response = await scenario.client.get(
+            f"{ITEMS}/{scenario.root_item}/matches", headers=headers
+        )
+        assert response.status_code == 200
+        matches = response.json()
+        assert len(matches) == 2
+        assert {row["case_id"]: row["passenger_text"] for row in matches} == claims
+        assert "پاسخ بعدی کارشناس" not in response.text
+        other_id = second if own_id == first else first
+        messages = f"/api/v1/cases/{other_id}/messages"
+        assert (await scenario.client.get(messages, headers=headers)).status_code == 404
+        reply = await scenario.client.post(
+            messages, headers=headers, json={"client_message_id": str(uuid4()), "body": "پاسخ"}
+        )
+        assert reply.status_code == 404
 
 
 async def test_matches_unknown_item_returns_404(scenario: Scenario) -> None:

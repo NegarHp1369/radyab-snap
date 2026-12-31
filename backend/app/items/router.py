@@ -119,8 +119,9 @@ async def list_matches(
     db: SessionDep,
     response: Response,
 ) -> list[ItemMatch]:
+    del operator
     response.headers["Cache-Control"] = "no-store"
-    return await match_cases(db, operator, id)
+    return await match_cases(db, id)
 
 
 @router.post("/items/{id}/merge", status_code=501)
