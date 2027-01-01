@@ -100,7 +100,7 @@ type Attempt = Submission & {
   code: string;
 };
 
-function uncertain(error: unknown) {
+export function uncertain(error: unknown) {
   return (
     !(error instanceof ApiError) ||
     error.status === 408 ||

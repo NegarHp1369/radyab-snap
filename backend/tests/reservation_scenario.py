@@ -1,6 +1,6 @@
-"""Synthetic active reservation shared by cancellation and delivery HTTP tests."""
+"""Two assigned cases, only the first of which has an active reservation."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -28,6 +28,7 @@ class Scenario:
     first: Case
     second: Case
     original: Reservation
+    login_passenger: Callable[[int], Awaitable[str]] = field(repr=False)
 
     async def cancel(
         self, key: UUID, reason: str = "private reason", *, target: int | None = None
@@ -134,11 +135,23 @@ async def active_reservation(database_url: str) -> AsyncIterator[Scenario]:
             assert response.status_code == 200
             return "Bearer " + response.json()["access_token"]
 
+        async def login_passenger(case_id: int) -> str:
+            return await login(passengers[case_ids.index(case_id)])
+
         try:
             other_token = await login(other)
             client.headers["Authorization"] = await login(operator)
             yield Scenario(
-                sessions, client, operator, other, other_token, item, first, second, original
+                sessions,
+                client,
+                operator,
+                other,
+                other_token,
+                item,
+                first,
+                second,
+                original,
+                login_passenger=login_passenger,
             )
         finally:
             async with sessions.begin() as db:
