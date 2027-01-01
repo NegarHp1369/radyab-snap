@@ -10,11 +10,12 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models import AIRequest, Case
+from app.settings import Settings
 
 from .complete import complete_reply
 from .events import format_event
 from .lifecycle import mark_reply_failed, mark_reply_interrupted
-from .service import current_request, generate_reply
+from .service import current_request, current_settings, generate_reply
 from .token_usage import text_tokens
 
 logger = logging.getLogger(__name__)
@@ -46,10 +47,12 @@ async def stream_reply_events(
     sessions: async_sessionmaker[AsyncSession],
     case_id: int,
     request_id: UUID,
+    settings: Settings | None = None,
 ) -> AsyncIterator[str]:
     """Clean up an abandoned response even when the request task is cancelled."""
     finished = False
     context_token = current_request.set(request_id)
+    settings_token = current_settings.set(settings)
     try:
         async with aclosing(_stream_reply_events(sessions, case_id, request_id)) as events:
             async for event in events:
@@ -65,6 +68,7 @@ async def stream_reply_events(
                     async with sessions.begin() as db:
                         await mark_reply_interrupted(db, case_id, request_id, "client_disconnected")
         finally:
+            current_settings.reset(settings_token)
             current_request.reset(context_token)
 
 

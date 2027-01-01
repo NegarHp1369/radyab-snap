@@ -1,5 +1,6 @@
 from secrets import token_urlsafe
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,8 +14,34 @@ class Settings(BaseSettings):
     preview_only: bool = False
     jwt_secret: SecretStr = Field(default_factory=lambda: SecretStr(token_urlsafe(32)))
     llm_mode: Literal["mock", "live"] = "mock"
+    llm_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    llm_base_url: str = "https://api.avalai.ir/v1"
+    llm_model: str = "deepseek-v4.1-flash"
+    llm_max_output_tokens: int = Field(default=256, ge=1, le=256)
     admin_origin: str = ""
     admin_accounts: dict[str, SecretStr] = Field(default_factory=dict)
+
+    @field_validator("llm_base_url", mode="before")
+    @classmethod
+    def validate_llm_url(cls, value: str) -> str:
+        value = value.strip() if value else "https://api.avalai.ir/v1"
+        parsed = urlsplit(value)
+        if (
+            (parsed.scheme, parsed.hostname, parsed.path.rstrip("/"))
+            != ("https", "api.avalai.ir", "/v1")
+            or parsed.username
+            or parsed.password
+            or parsed.port
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("Invalid LLM endpoint")
+        return value.rstrip("/")
+
+    @field_validator("llm_model", mode="before")
+    @classmethod
+    def validate_llm_model(cls, value: str) -> str:
+        return value.strip() if value and value.strip() else "deepseek-v4.1-flash"
 
     @field_validator("jwt_secret")
     @classmethod

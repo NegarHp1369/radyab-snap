@@ -1,17 +1,21 @@
 """Bounded, case-isolated summaries of public conversation messages."""
 
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import uuid4
 
 import sqlalchemy as sa
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.accounts.schemas import Identity
 from app.chat.service import _authorized_case
 from app.models import AIRequest, ChatSummary, Message
+from app.reservations.transitions import lock_active_operator
+from app.settings import Settings
 
+from . import avalai
 from .token_usage import conversation_tokens, text_tokens
 
 SYSTEM = "گفت‌وگو را برای کارشناس خلاصه کن: مشخصات، ابهام و یک سؤال پیشنهادی."
@@ -23,6 +27,42 @@ class SummaryResult(BaseModel):
     source_chat_version: int
     model_text: str
     stale: bool
+    edited_text: str | None = None
+    status: Literal["draft", "edited", "approved", "rejected"] = "draft"
+    revision: int = 0
+    reviewed_by: int | None = None
+    reviewed_at: datetime | None = None
+
+
+class ReviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    action: Literal["edited", "approved", "rejected"]
+    revision: int = Field(ge=0, lt=2**63)
+    edited_text: str | None = Field(default=None, max_length=20000, repr=False)
+
+    @model_validator(mode="after")
+    def validate_text(self):
+        if self.action == "edited":
+            if not self.edited_text or "\x00" in self.edited_text:
+                raise ValueError("Invalid review")
+        elif self.edited_text is not None:
+            raise ValueError("Invalid review")
+        return self
+
+
+def summary_result(job: AIRequest, summary: ChatSummary, chat_version: int) -> SummaryResult:
+    return SummaryResult(
+        id=job.id,
+        case_id=job.case_id,
+        source_chat_version=job.source_chat_version,
+        model_text=summary.model_text,
+        stale=job.source_chat_version != chat_version,
+        edited_text=summary.edited_text,
+        status=summary.status,
+        revision=summary.revision,
+        reviewed_by=summary.reviewed_by,
+        reviewed_at=summary.reviewed_at,
+    )
 
 
 def _clip(text: str, limit: int, *, tail: bool = False) -> str:
@@ -85,23 +125,43 @@ async def list_summaries(db: AsyncSession, case_id: int, user: Identity) -> list
                 .order_by(AIRequest.id.desc())
             )
         ).all()
-        return [
-            SummaryResult(
-                id=job.id,
-                case_id=case_id,
-                source_chat_version=job.source_chat_version,
-                model_text=summary.model_text,
-                stale=job.source_chat_version != case.chat_version,
-            )
-            for job, summary in rows
-        ]
+        return [summary_result(job, summary, case.chat_version) for job, summary in rows]
+
+
+async def review_summary(
+    db: AsyncSession, summary_id: int, user: Identity, payload: ReviewInput
+) -> SummaryResult:
+    async with db.begin():
+        await lock_active_operator(db, user.id)
+        job = await db.get(AIRequest, summary_id)
+        if job is None or job.purpose != "summary":
+            raise HTTPException(404, "Summary not found")
+        try:
+            case, _, _ = await _authorized_case(db, job.case_id, user, write=True)
+        except HTTPException as error:
+            if error.status_code == 404:
+                raise HTTPException(404, "Summary not found") from None
+            raise
+        summary = await db.scalar(
+            sa.select(ChatSummary).where(ChatSummary.ai_request_id == summary_id).with_for_update()
+        )
+        if summary is None:
+            raise HTTPException(404, "Summary not found")
+        if summary.revision != payload.revision:
+            raise HTTPException(409, "Summary revision conflict")
+        if payload.action == "edited":
+            summary.edited_text = payload.edited_text
+        summary.status = payload.action
+        summary.revision += 1
+        summary.reviewed_by = user.id
+        summary.reviewed_at = datetime.now(UTC)
+        await db.flush()
+        return summary_result(job, summary, case.chat_version)
 
 
 async def create_summary(
-    sessions: async_sessionmaker[AsyncSession], case_id: int, user: Identity, mode: str
+    sessions: async_sessionmaker[AsyncSession], case_id: int, user: Identity, settings: Settings
 ) -> SummaryResult:
-    if mode != "mock":
-        raise HTTPException(503, "Summary model is unavailable")
     async with sessions.begin() as db:
         case, _, _ = await _authorized_case(db, case_id, user, write=True)
         messages = list(
@@ -127,7 +187,7 @@ async def create_summary(
             attempt_no=1,
             source_chat_version=case.chat_version,
             status="streaming",
-            model_name="fake",
+            model_name=settings.llm_model if settings.llm_mode == "live" else "fake",
             input_tokens=conversation_tokens(context),
             started_at=datetime.now(UTC),
         )
@@ -135,7 +195,13 @@ async def create_summary(
         await db.flush()
         job_id = job.id
     try:
-        result = await generate_summary(context)
+        if settings.llm_mode == "live":
+            messages = [{"role": "system", "content": context[0]}] + [
+                {"role": "user", "content": text} for text in context[1:]
+            ]
+            result = await avalai.complete_summary(settings, messages)
+        else:
+            result = await generate_summary(context)
         if not result.strip():
             raise ValueError("Empty summary")
     except Exception:
