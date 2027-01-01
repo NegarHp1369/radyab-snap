@@ -1,5 +1,5 @@
 import { ApiError } from "../../api/client";
-import { CancellationPanel } from "../reservations/CancellationPanel";
+import { ActiveReservationPanel } from "../reservations/ActiveReservationPanel";
 import { ReservationPanel } from "../reservations/ReservationPanel";
 import { itemKindLabels } from "./useDriverReports";
 import { ItemMergePanel } from "./ItemMergePanel";
@@ -95,11 +95,12 @@ export function ItemDetailPanel({
             </p>
           )}
 
-          <CancellationPanel
+          <ActiveReservationPanel
             key={`${accountId}:${itemId}`}
             accountId={accountId}
             itemId={itemId}
             active={detail.isSuccess ? active : null}
+            status={detail.isSuccess ? detail.data.status : null}
             token={token}
             sessionSignal={sessionSignal}
             onReauthenticate={onReauthenticate}

@@ -68,6 +68,7 @@ export function useItemMatches(
   const path = apiPaths.matches(itemId);
   return useQuery({
     queryKey: [accountId, path],
+    refetchOnReconnect: true,
     queryFn: ({ signal }) =>
       apiJson<ItemMatch[]>(path, {
         token,
@@ -112,6 +113,7 @@ export function useItems(
   const path = search ? `${apiPaths.items}?${search}` : apiPaths.items;
   return useQuery({
     queryKey: [accountId, apiPaths.items, search],
+    refetchOnReconnect: true,
     queryFn: ({ signal }) =>
       apiJson<ItemSummary[]>(path, {
         token,
@@ -134,7 +136,8 @@ export function useItem(
       itemId === null ? apiPaths.items : apiPaths.item(itemId),
     ],
     enabled: itemId !== null,
-    // A handoff or a new reservation invalidates the current cancellation target.
+    // Recover the authoritative state after an offline write or a failed poll.
+    refetchOnReconnect: true,
     refetchInterval: (query) =>
       query.state.data?.status === "reserved" && !query.state.error
         ? 2000
@@ -142,7 +145,11 @@ export function useItem(
     queryFn: ({ signal }) =>
       apiJson<ItemDetail>(apiPaths.item(itemId!), {
         token,
-        signal: AbortSignal.any([signal, sessionSignal]),
+        signal: AbortSignal.any([
+          signal,
+          sessionSignal,
+          AbortSignal.timeout(12000),
+        ]),
       }),
     gcTime: 0,
     networkMode: "always",
