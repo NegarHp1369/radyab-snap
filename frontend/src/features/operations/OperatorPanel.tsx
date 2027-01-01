@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
+import { CloseCaseAction } from "../reservations/CloseCaseAction";
 import { AcceptCaseAction, AcceptanceFeedback } from "./AcceptCaseAction";
 
 const tabs = [
@@ -30,6 +31,15 @@ function canAccept(row: Summary) {
   return (
     row.status === "waiting" &&
     row.assignee === null &&
+    Number.isSafeInteger(row.id) &&
+    row.id > 0
+  );
+}
+
+function canClose(row: Summary) {
+  return (
+    row.status === "in_progress" &&
+    row.assignee !== null &&
     Number.isSafeInteger(row.id) &&
     row.id > 0
   );
@@ -68,10 +78,7 @@ function Queue({
   }, [term, debouncing]);
   const [kind, setKind] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
-  const [feedbackCase, setFeedbackCase] = useState<Pick<
-    Summary,
-    "id" | "tracking_code"
-  > | null>(null);
+  const [feedbackCase, setFeedbackCase] = useState<Summary | null>(null);
   const params = new URLSearchParams({ status: tab });
   if (tab === "in_progress") params.set("mine", "true");
   if (term) params.set("q", term);
@@ -105,8 +112,10 @@ function Queue({
   function select(row: Summary | null) {
     const id = row?.id ?? null;
     setFeedbackCase(
-      row && tab === "waiting" && canAccept(row)
-        ? { id: row.id, tracking_code: row.tracking_code }
+      row &&
+        ((tab === "waiting" && canAccept(row)) ||
+          (tab === "in_progress" && canClose(row)))
+        ? row
         : null,
     );
     if (id === selected) return;
@@ -118,6 +127,23 @@ function Queue({
     setSearch(value);
     if (!value.trim()) setSettledSearch("");
   }
+  // Keep the outcome visible after a refresh removes a closed case from "mine".
+  const inQueue =
+    tab === "in_progress" &&
+    query.isSuccess &&
+    rows.some((row) => row.id === selected && canClose(row));
+  const closure = feedbackCase?.status === "in_progress" && (
+    <CloseCaseAction
+      key={feedbackCase.id}
+      caseId={feedbackCase.id}
+      trackingCode={feedbackCase.tracking_code}
+      accountId={accountId}
+      token={token}
+      sessionSignal={sessionSignal}
+      onReauthenticate={onReauthenticate}
+      inQueue={inQueue}
+    />
+  );
   return (
     <section
       dir="rtl"
@@ -185,13 +211,14 @@ function Queue({
           پاک کردن فیلترها
         </button>
       </div>
-      {feedbackCase && (
+      {feedbackCase?.status === "waiting" && (
         <AcceptanceFeedback
           accountId={accountId}
           caseId={feedbackCase.id}
           trackingCode={feedbackCase.tracking_code}
         />
       )}
+      {!inQueue && closure}
       {debouncing || query.isPending ? (
         <p role="status">در حال دریافت پرونده‌ها…</p>
       ) : error === 422 ? (
@@ -263,6 +290,7 @@ function Queue({
                   />
                 </div>
               )}
+              {selected === row.id && inQueue && closure}
               {selected === row.id && renderSelectedCase?.(row.id)}
             </li>
           ))}

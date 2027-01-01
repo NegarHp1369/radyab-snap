@@ -17,6 +17,7 @@ from app.models import Case, CaseEvent, Item, Message, Reservation, User
 
 type ReservationEnd = Literal["cancelled", "delivered"]
 type Transition = Literal["reserved"] | ReservationEnd
+type EventKind = Transition | Literal["closed"]
 PUBLIC_MESSAGES = {
     "reserved": "یک وسیله برای شما رزرو شد.",
     "cancelled": "رزرو وسیله لغو شد.",
@@ -43,7 +44,7 @@ async def lock_active_operator(db: AsyncSession, operator_id: int) -> None:
 
 
 async def previous_transition(
-    db: AsyncSession, operator_id: int, kind: Transition, request_id: UUID, request_hash: str
+    db: AsyncSession, operator_id: int, kind: EventKind, request_id: UUID, request_hash: str
 ) -> CaseEvent | None:
     # Read after locking the case so a simultaneous retry sees the committed event.
     previous = await db.scalar(
@@ -58,22 +59,20 @@ async def previous_transition(
     return previous
 
 
-async def record_transition(
+async def record_case_event(
     db: AsyncSession,
-    case: Case,
-    item: Item,
     *,
-    kind: Transition,
-    reservation_id: int,
+    case_id: int,
+    kind: EventKind,
+    reservation_id: int | None,
     operator_id: int,
     request_id: UUID,
     request_hash: str,
-) -> None:
-    """The case lock serializes message sequence numbers and version updates."""
+) -> int:
     event_id = await db.scalar(
         insert(CaseEvent)
         .values(
-            case_id=case.id,
+            case_id=case_id,
             reservation_id=reservation_id,
             actor_id=operator_id,
             kind=kind,
@@ -88,7 +87,30 @@ async def record_transition(
     if event_id is None:
         # The same key raced on a different case. Roll back this transaction.
         raise HTTPException(409, KEY_CONFLICT)
+    return event_id
 
+
+async def record_transition(
+    db: AsyncSession,
+    case: Case,
+    item: Item,
+    *,
+    kind: Transition,
+    reservation_id: int,
+    operator_id: int,
+    request_id: UUID,
+    request_hash: str,
+) -> None:
+    """The case lock serializes message sequence numbers and version updates."""
+    event_id = await record_case_event(
+        db,
+        case_id=case.id,
+        kind=kind,
+        reservation_id=reservation_id,
+        operator_id=operator_id,
+        request_id=request_id,
+        request_hash=request_hash,
+    )
     last = await db.scalar(select(func.max(Message.seq_no)).where(Message.case_id == case.id))
     db.add(
         Message(
@@ -139,29 +161,15 @@ async def finish_reservation(
     if case.status != "in_progress":
         raise HTTPException(409, "Case is not in progress")
 
-    item = await db.scalar(select(Item).where(Item.id == item_id).with_for_update())
-    if item is None or item.merged_into_id is not None:
-        raise HTTPException(409, "Reservation item is no longer the root")
-
-    # UPDATE takes the final row lock and rechecks the active state after waiting.
-    ended_at = await db.scalar(
-        update(Reservation)
-        .where(
-            Reservation.id == reservation_id,
-            Reservation.case_id == case.id,
-            Reservation.item_id == item.id,
-            Reservation.status == "active",
-        )
-        .values(
-            status=kind,
-            ended_by=operator_id,
-            ended_at=func.greatest(Reservation.reserved_at, func.clock_timestamp()),
-            cancel_reason=cancel_reason,
-        )
-        .returning(Reservation.ended_at)
+    item, ended_at = await end_active_reservation(
+        db,
+        case_id=case.id,
+        item_id=item_id,
+        reservation_id=reservation_id,
+        operator_id=operator_id,
+        kind=kind,
+        cancel_reason=cancel_reason,
     )
-    if ended_at is None:
-        raise HTTPException(409, "Reservation is no longer active")
     if kind == "delivered":
         case.status = "closed"
         case.closed_at = ended_at
@@ -177,3 +185,40 @@ async def finish_reservation(
         request_hash=request_hash,
     )
     return reservation_id
+
+
+async def end_active_reservation(
+    db: AsyncSession,
+    *,
+    case_id: int,
+    item_id: int,
+    reservation_id: int,
+    operator_id: int,
+    kind: ReservationEnd,
+    cancel_reason: str | None = None,
+) -> tuple[Item, datetime]:
+    """The caller holds the case lock and owns the events and version changes."""
+    item = await db.scalar(select(Item).where(Item.id == item_id).with_for_update())
+    if item is None or item.merged_into_id is not None:
+        raise HTTPException(409, "Reservation item is no longer the root")
+
+    # UPDATE takes the final row lock and rechecks the active state after waiting.
+    ended_at = await db.scalar(
+        update(Reservation)
+        .where(
+            Reservation.id == reservation_id,
+            Reservation.case_id == case_id,
+            Reservation.item_id == item.id,
+            Reservation.status == "active",
+        )
+        .values(
+            status=kind,
+            ended_by=operator_id,
+            ended_at=func.greatest(Reservation.reserved_at, func.clock_timestamp()),
+            cancel_reason=cancel_reason,
+        )
+        .returning(Reservation.ended_at)
+    )
+    if ended_at is None:
+        raise HTTPException(409, "Reservation is no longer active")
+    return item, ended_at

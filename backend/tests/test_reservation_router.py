@@ -1,4 +1,4 @@
-"""HTTP contract for reservation creation, cancellation and delivery."""
+"""HTTP contracts for reservations, delivery and case closure."""
 
 from collections.abc import AsyncIterator
 from secrets import token_urlsafe
@@ -12,6 +12,7 @@ from sqlalchemy import delete
 from app.main import create_app
 from app.models import User
 from app.reservations.cancel_schemas import CancelReservationInput, CancelReservationResult
+from app.reservations.closure_schemas import CloseCaseInput, CloseCaseResult
 from app.reservations.delivery_schemas import DeliverItemInput, DeliverItemResult
 from app.reservations.schemas import ReserveItemInput, ReserveItemResult
 from app.settings import Settings
@@ -21,6 +22,7 @@ BODY = {"case_id": 14, "reason": "internal evidence", "chat_version": 0}
 CANCEL_PATH = "/api/v1/reservations/27/cancel"
 CANCEL_BODY = {"reason": "private evidence"}
 DELIVER_PATH = "/api/v1/reservations/27/deliver"
+CLOSE_PATH = "/api/v1/cases/14/close"
 
 
 def test_reservation_contract() -> None:
@@ -182,3 +184,59 @@ async def test_delivery_validation_keeps_input_private(client: AsyncClient) -> N
         response = await client.post(path, headers=supplied_headers, json=body)
         assert response.status_code == 422
         assert response.json() == {"detail": "Invalid delivery input"}
+
+
+def test_close_case_schemas_keep_the_reason_private() -> None:
+    payload = CloseCaseInput(reason="  private evidence  ")
+    assert payload.model_dump() == {"reason": "private evidence"}
+    assert payload.reason not in repr(payload)
+    for reservation_id in (None, 27):
+        result = CloseCaseResult(case_id=14, cancelled_reservation_id=reservation_id)
+        assert result.model_dump() == {
+            "case_id": 14,
+            "status": "closed",
+            "cancelled_reservation_id": reservation_id,
+        }
+
+
+def test_close_case_contract() -> None:
+    spec = create_app(Settings(_env_file=None, preview_only=False)).openapi()
+    route = spec["paths"]["/api/v1/cases/{id}/close"]["post"]
+    assert {"200", "401", "403", "404", "409", "422"} <= route["responses"].keys()
+    assert route["requestBody"]["required"]
+    body = route["requestBody"]["content"]["application/json"]["schema"]
+    assert body["$ref"] == "#/components/schemas/CloseCaseInput"
+    result = route["responses"]["200"]["content"]["application/json"]["schema"]
+    assert result["$ref"] == "#/components/schemas/CloseCaseResult"
+    key = next(p for p in route["parameters"] if p["name"] == "Idempotency-Key")
+    assert key["in"] == "header" and key["required"] and key["schema"]["format"] == "uuid"
+
+
+@pytest.mark.parametrize("client", [None], indirect=True)
+async def test_close_case_requires_login(client: AsyncClient) -> None:
+    response = await client.post(
+        CLOSE_PATH, headers={"Idempotency-Key": str(uuid4())}, json={"reason": "no match"}
+    )
+    assert response.status_code == 401
+
+
+async def test_close_case_validation_keeps_reason_private(client: AsyncClient) -> None:
+    headers = {"Idempotency-Key": str(uuid4())}
+    reason = {"reason": "private evidence"}
+    for path, supplied_headers, body in [
+        (CLOSE_PATH, headers, None),
+        (CLOSE_PATH, headers, {}),
+        (CLOSE_PATH, headers, {"reason": None}),
+        (CLOSE_PATH, headers, {"reason": False}),
+        (CLOSE_PATH, headers, {"reason": "private\x00mark"}),
+        (CLOSE_PATH, headers, {**reason, "operator_id": 2}),
+        (CLOSE_PATH, headers, {**reason, "reservation_id": 27}),
+        (CLOSE_PATH, headers, {**reason, "status": "closed"}),
+        (CLOSE_PATH, {}, reason),
+        (CLOSE_PATH, {"Idempotency-Key": "invalid"}, reason),
+        (CLOSE_PATH.replace("/14/", "/0/"), headers, reason),
+        (CLOSE_PATH.replace("/14/", f"/{2**63}/"), headers, reason),
+    ]:
+        response = await client.post(path, headers=supplied_headers, json=body)
+        assert response.status_code == 422
+        assert response.json() == {"detail": "Invalid case closure input"}
