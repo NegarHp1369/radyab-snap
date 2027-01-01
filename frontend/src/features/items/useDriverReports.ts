@@ -30,6 +30,13 @@ export type DriverReportInput = {
   private_mark: string;
 };
 
+export type DriverReportUpdateInput = Omit<DriverReportInput, "private_mark">;
+
+export type DriverReportUpdateResult = Omit<
+  DriverReportResult,
+  "recorded_by" | "private_mark"
+>;
+
 export type DriverReportResult = {
   id: number;
   tracking_code: string;
@@ -80,6 +87,41 @@ export function useCreateDriverReport(
     onSuccess: () => {
       void queryClient.invalidateQueries({
         queryKey: [accountId, apiPaths.items],
+      });
+    },
+    networkMode: "always",
+  });
+}
+
+export function useUpdateDriverReport(
+  accountId: number,
+  token: string,
+  sessionSignal: AbortSignal,
+) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      reportId,
+      body,
+    }: {
+      reportId: number;
+      body: DriverReportUpdateInput;
+    }) =>
+      apiJson<DriverReportUpdateResult>(apiPaths.driverReport(reportId), {
+        method: "PATCH",
+        body,
+        token,
+        signal: sessionSignal,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: [accountId, apiPaths.items],
+      });
+      void queryClient.invalidateQueries({
+        predicate: (query) =>
+          query.queryKey[0] === accountId &&
+          typeof query.queryKey[1] === "string" &&
+          query.queryKey[1].startsWith(`${apiPaths.items}/`),
       });
     },
     networkMode: "always",

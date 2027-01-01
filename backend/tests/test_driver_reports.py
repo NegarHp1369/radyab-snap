@@ -124,6 +124,104 @@ async def test_anonymous_and_passenger_cannot_access_vehicles_or_create_reports(
     assert (await client.post(DRIVER_REPORTS, json=payload, headers=headers)).status_code == 403
 
 
+async def test_passenger_cannot_update_driver_report(
+    client: AsyncClient,
+    operator: tuple[User, str],
+    passenger: tuple[User, str],
+    two_vehicles: tuple[Vehicle, Vehicle],
+) -> None:
+    _, operator_token = operator
+    _, passenger_token = passenger
+    first, _ = two_vehicles
+    created = await client.post(
+        DRIVER_REPORTS,
+        headers={"Authorization": f"Bearer {operator_token}"},
+        json={
+            "vehicle_id": first.id,
+            "kind": "earbud_case",
+            "description": "شرح اولیه",
+            "found_location": "صندلی عقب",
+            "found_at": "2026-01-10T11:10:00Z",
+            "private_mark": "نشانهٔ محرمانه",
+        },
+    )
+    assert created.status_code == 201
+
+    response = await client.patch(
+        f"{DRIVER_REPORTS}/{created.json()['id']}",
+        headers={"Authorization": f"Bearer {passenger_token}"},
+        json={
+            "vehicle_id": first.id,
+            "kind": "wallet",
+            "description": "تغییر غیرمجاز",
+            "found_location": "صندوق عقب",
+            "found_at": "2026-01-10T12:10:00Z",
+        },
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Forbidden"}
+    assert "نشانهٔ محرمانه" not in response.text
+
+
+async def test_operator_updates_report_without_changing_identity_or_exposing_private_mark(
+    app: FastAPI,
+    client: AsyncClient,
+    operator: tuple[User, str],
+    two_vehicles: tuple[Vehicle, Vehicle],
+) -> None:
+    user, token = operator
+    first, second = two_vehicles
+    headers = {"Authorization": f"Bearer {token}"}
+    created = await client.post(
+        DRIVER_REPORTS,
+        headers=headers,
+        json={
+            "vehicle_id": first.id,
+            "kind": "earbud_case",
+            "description": "شرح اولیه",
+            "found_location": "صندلی عقب",
+            "found_at": "2026-01-10T11:10:00Z",
+            "private_mark": "نشانهٔ محرمانه",
+        },
+    )
+    assert created.status_code == 201
+    original = created.json()
+    response = await client.patch(
+        f"{DRIVER_REPORTS}/{original['id']}",
+        headers=headers,
+        json={
+            "vehicle_id": second.id,
+            "kind": "wallet",
+            "description": "کیف پول قهوه‌ای",
+            "found_location": "صندوق عقب",
+            "found_at": "2026-01-10T12:10:00Z",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    updated = response.json()
+    assert updated["tracking_code"] == original["tracking_code"]
+    assert updated["item_id"] == original["item_id"]
+    assert updated["id"] == original["id"]
+    assert updated["created_at"] == original["created_at"]
+    assert updated["vehicle_id"] == second.id
+    assert updated["kind"] == "wallet"
+    assert updated["description"] == "کیف پول قهوه‌ای"
+    assert updated["found_location"] == "صندوق عقب"
+    assert "private_mark" not in updated
+    assert "نشانهٔ محرمانه" not in response.text
+    assert datetime.fromisoformat(updated["updated_at"]) >= datetime.fromisoformat(
+        original["updated_at"]
+    )
+
+    async with app.state.sessions.begin() as db:
+        report = await db.get(DriverReport, original["id"])
+        assert report is not None
+        assert report.private_mark == "نشانهٔ محرمانه"
+        assert report.recorded_by == user.id
+
+
 async def test_operator_lists_vehicles_ordered_by_plate(
     client: AsyncClient,
     operator: tuple[User, str],

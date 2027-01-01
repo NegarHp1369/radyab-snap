@@ -10,6 +10,8 @@ from app.pending import Pending
 from .schemas import (
     DriverReportCreate,
     DriverReportResult,
+    DriverReportUpdate,
+    DriverReportUpdateResult,
     ItemDetail,
     ItemError,
     ItemFilters,
@@ -21,6 +23,7 @@ from .service import create_driver_report as record_driver_report
 from .service import get_item as fetch_item
 from .service import list_vehicles as fetch_vehicles
 from .service import match_cases, search_items
+from .service import update_driver_report as revise_driver_report
 
 router = APIRouter(tags=["Found items"])
 INVALID_DRIVER_REPORT_INPUT = "Invalid driver report input"
@@ -63,9 +66,26 @@ async def create_driver_report(
     return await record_driver_report(db, operator, payload)
 
 
-@router.patch("/driver-reports/{id}", status_code=501)
-async def update_driver_report(id: int) -> Pending:
-    return Pending()
+@router.patch(
+    "/driver-reports/{id}",
+    responses={
+        401: {"model": ItemError, "description": "Invalid session"},
+        403: {"model": ItemError, "description": "Operators only"},
+        404: {"model": ItemError, "description": "Report or vehicle not found"},
+        422: {"model": ItemError, "description": INVALID_DRIVER_REPORT_INPUT},
+    },
+)
+@private_validation(INVALID_DRIVER_REPORT_INPUT)
+async def update_driver_report(
+    id: Annotated[int, Path(gt=0, lt=2**63)],
+    payload: DriverReportUpdate,
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+) -> DriverReportUpdateResult:
+    del operator
+    response.headers["Cache-Control"] = "no-store"
+    return await revise_driver_report(db, id, payload)
 
 
 @router.get(

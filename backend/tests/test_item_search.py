@@ -444,6 +444,91 @@ async def test_second_vehicle_code_stays_independent(scenario: Scenario) -> None
     assert item["reports"][0]["vehicle"]["id"] == scenario.second_vehicle
 
 
+async def test_report_edit_refreshes_search_and_matches_without_changing_reservation(
+    app: FastAPI, scenario: Scenario
+) -> None:
+    await _reserve(app, scenario, scenario.root_item)
+    async with app.state.sessions.begin() as db:
+        report_id = await db.scalar(
+            select(DriverReport.id).where(DriverReport.tracking_code == scenario.codes["71"])
+        )
+    trip = Trip(
+        passenger_id=scenario.passenger_id,
+        vehicle_id=scenario.second_vehicle,
+        origin="آزادی",
+        destination="ونک",
+        ended_at=START + timedelta(hours=4),
+    )
+    async with app.state.sessions.begin() as db:
+        db.add(trip)
+        await db.flush()
+        case = Case(
+            tracking_code=f"{scenario.prefix}-updated-match",
+            trip_id=trip.id,
+            kind="phone",
+            status="waiting",
+        )
+        db.add(case)
+        await db.flush()
+        db.add(
+            Message(
+                case_id=case.id,
+                author_id=scenario.passenger_id,
+                client_message_id=uuid4(),
+                seq_no=1,
+                sender="passenger",
+                body="گوشی مشکی با قاب ترک‌خورده",
+                status="complete",
+                finished_at=trip.ended_at,
+            )
+        )
+
+    response = await scenario.client.patch(
+        f"/api/v1/driver-reports/{report_id}",
+        headers=scenario.operator,
+        json={
+            "vehicle_id": scenario.second_vehicle,
+            "kind": "phone",
+            "description": "گوشی مشکی با قاب ترک‌خورده",
+            "found_location": "صندوق عقب",
+            "found_at": (START + timedelta(hours=5)).isoformat(),
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["tracking_code"] == scenario.codes["71"]
+    assert "private_mark" not in response.json()
+
+    searched = await scenario.client.get(
+        ITEMS,
+        params={"tracking_code": scenario.codes["71"]},
+        headers=scenario.operator,
+    )
+    assert searched.status_code == 200
+    report = next(
+        row for row in searched.json()[0]["reports"] if row["tracking_code"] == scenario.codes["71"]
+    )
+    assert report["kind"] == "phone"
+    assert report["vehicle"]["id"] == scenario.second_vehicle
+    assert "private_mark" not in report
+    assert "خراش کوچک کنار لولا" not in searched.text
+
+    matches = await scenario.client.get(
+        f"{ITEMS}/{scenario.root_item}/matches", headers=scenario.operator
+    )
+    assert matches.status_code == 200
+    assert [row["tracking_code"] for row in matches.json()] == [f"{scenario.prefix}-updated-match"]
+    assert "private_mark" not in matches.text
+    assert "خراش کوچک کنار لولا" not in matches.text
+
+    reserved = await scenario.client.get(
+        ITEMS,
+        params={"tracking_code": scenario.codes["82"], "status": "reserved"},
+        headers=scenario.operator,
+    )
+    assert reserved.status_code == 200
+    assert [item["id"] for item in reserved.json()] == [scenario.root_item]
+
+
 async def test_filters_by_vehicle_kind_and_reservation_status(
     app: FastAPI, scenario: Scenario
 ) -> None:
