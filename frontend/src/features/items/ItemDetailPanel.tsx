@@ -1,7 +1,9 @@
+import { useState } from "react";
 import { ApiError } from "../../api/client";
 import { ActiveReservationPanel } from "../reservations/ActiveReservationPanel";
 import { ReservationPanel } from "../reservations/ReservationPanel";
 import { itemKindLabels } from "./useDriverReports";
+import { DriverReportEditor } from "./DriverReportEditor";
 import { ItemMergePanel } from "./ItemMergePanel";
 import { itemStatusLabels, useItem, useItemMatches } from "./useItems";
 
@@ -29,6 +31,7 @@ export function ItemDetailPanel({
   onBack,
   onReauthenticate,
 }: Props) {
+  const [editingReportId, setEditingReportId] = useState<number | null>(null);
   const detail = useItem(accountId, token, sessionSignal, itemId);
   const status = detail.error instanceof ApiError ? detail.error.status : null;
   const denied = status === 401 || status === 403;
@@ -131,6 +134,28 @@ export function ItemDetailPanel({
                   <span className="font-bold">نشانهٔ خصوصی راننده: </span>
                   {report.private_mark}
                 </p>
+                <button
+                  type="button"
+                  className="rounded-lg border border-emerald-700 px-3 py-2 text-emerald-900"
+                  onClick={() =>
+                    setEditingReportId(
+                      editingReportId === report.id ? null : report.id,
+                    )
+                  }
+                >
+                  {editingReportId === report.id
+                    ? "بستن ویرایش"
+                    : "اصلاح مشخصات گزارش"}
+                </button>
+                {editingReportId === report.id && (
+                  <DriverReportEditor
+                    accountId={accountId}
+                    token={token}
+                    sessionSignal={sessionSignal}
+                    report={report}
+                    onReauthenticate={onReauthenticate}
+                  />
+                )}
               </li>
             ))}
           </ul>

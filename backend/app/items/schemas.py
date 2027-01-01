@@ -54,6 +54,30 @@ class DriverReportCreate(BaseModel):
     private_mark: PrivateMarkText
 
 
+class DriverReportUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    vehicle_id: int = Field(gt=0, lt=2**63)
+    kind: ItemKind
+    description: DescriptionText
+    found_location: LocationText
+    found_at: AwareDatetime
+
+
+class DriverReportUpdateResult(BaseModel):
+    id: int
+    tracking_code: str
+    item_id: int
+    vehicle_id: int
+    kind: ItemKind
+    description: str
+    found_location: str
+    found_at: AwareDatetime
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+    vehicle: VehicleResult
+
+
 type ItemStatus = Literal["available", "reserved", "delivered"]
 
 TrackingCodeQuery = Annotated[

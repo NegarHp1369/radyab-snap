@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from secrets import token_hex
 
 from fastapi import HTTPException
@@ -16,6 +16,8 @@ from .schemas import (
     ActiveReservation,
     DriverReportCreate,
     DriverReportResult,
+    DriverReportUpdate,
+    DriverReportUpdateResult,
     ItemDetail,
     ItemFilters,
     ItemMatch,
@@ -170,6 +172,45 @@ async def create_driver_report(
             color=vehicle_row.color,
         ),
     )
+
+
+async def update_driver_report(
+    db: AsyncSession, report_id: int, payload: DriverReportUpdate
+) -> DriverReportUpdateResult:
+    async with db.begin():
+        report = await db.scalar(
+            select(DriverReport).where(DriverReport.id == report_id).with_for_update()
+        )
+        if report is None:
+            raise HTTPException(404, "Driver report not found")
+        vehicle = await db.scalar(select(Vehicle).where(Vehicle.id == payload.vehicle_id))
+        if vehicle is None:
+            raise HTTPException(404, "Vehicle not found")
+
+        report.vehicle_id = payload.vehicle_id
+        report.kind = payload.kind
+        report.description = payload.description
+        report.found_location = payload.found_location
+        report.found_at = payload.found_at
+        report.updated_at = datetime.now(UTC)
+        await db.flush()
+
+        result = DriverReportUpdateResult(
+            id=report.id,
+            tracking_code=report.tracking_code,
+            item_id=report.item_id,
+            vehicle_id=report.vehicle_id,
+            kind=report.kind,
+            description=report.description,
+            found_location=report.found_location,
+            found_at=report.found_at,
+            created_at=report.created_at,
+            updated_at=report.updated_at,
+            vehicle=VehicleResult(
+                id=vehicle.id, plate=vehicle.plate, model=vehicle.model, color=vehicle.color
+            ),
+        )
+    return result
 
 
 async def _load_groups(db: AsyncSession, tree: CTE, root_ids: Sequence[int]) -> list[_ItemGroup]:
