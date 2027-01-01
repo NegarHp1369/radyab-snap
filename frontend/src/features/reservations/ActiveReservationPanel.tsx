@@ -1,12 +1,21 @@
 import { useContext, useId, useState, useSyncExternalStore } from "react";
 import { ApiError } from "../../api/client";
 import { createDraftStore, DraftContext } from "../accounts/drafts";
-import type { ActiveReservation } from "../items/useItems";
-import { useCancelReservation, type Access } from "./useReservation";
+import type { ActiveReservation, ItemStatus } from "../items/useItems";
+import {
+  useCancelReservation,
+  useDelivery,
+  type Access,
+} from "./useReservation";
 
-type Props = Access & { active: ActiveReservation | null };
+type Props = Access & {
+  active: ActiveReservation | null;
+  status: ItemStatus | null;
+};
 type Notice = { id: number; error: boolean; text: string };
 
+const primary =
+  "min-h-11 cursor-pointer rounded-xl bg-emerald-800 px-4 py-2 font-bold text-white hover:bg-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600";
 const secondary =
   "min-h-11 cursor-pointer rounded-xl border border-slate-300 px-4 py-2 font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-800 disabled:cursor-not-allowed disabled:text-slate-500";
 const confirmClass =
@@ -16,12 +25,33 @@ function formatReservationId(id: number) {
   return id.toLocaleString("fa-IR", { useGrouping: false });
 }
 
-export function CancellationPanel({ active, ...access }: Props) {
-  // Keep the result visible when the detail refresh removes the cancelled reservation.
+export function ActiveReservationPanel({ active, status, ...access }: Props) {
+  // A fresh read can remove the form before the operator sees the result.
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [checking, setChecking] = useState<number | null>(null);
   if (access.sessionSignal.aborted) return null;
+  function clearNotice() {
+    setNotice(null);
+    setChecking(null);
+  }
   return (
     <>
+      {checking !== null &&
+        checking !== active?.reservation_id &&
+        (status === "delivered" ? (
+          <p
+            role="status"
+            className="rounded-xl bg-emerald-50 p-3 font-bold text-emerald-950"
+          >
+            طبق آخرین وضعیت سرور، وسیله تحویل شده است.
+          </p>
+        ) : (
+          <p role="status" className="leading-6 text-amber-950">
+            {status === null
+              ? "نتیجهٔ تحویل هنوز مشخص نیست. پس از اتصال، وضعیت را به‌روز کنید."
+              : "رزرو قبلی دیگر در دسترس نیست. وضعیت فعلی وسیله را بررسی کنید."}
+          </p>
+        ))}
       {notice &&
         (notice.error || !active || active.reservation_id === notice.id) && (
           <p
@@ -36,12 +66,23 @@ export function CancellationPanel({ active, ...access }: Props) {
           </p>
         )}
       {active && (notice?.error || active.reservation_id !== notice?.id) && (
-        <CancelForm
+        <ReservationActions
           key={active.reservation_id}
           {...access}
           active={active}
-          clearNotice={() => setNotice(null)}
-          onResult={(error) => {
+          checking={checking === active.reservation_id}
+          clearNotice={clearNotice}
+          onUncertain={() => setChecking(active.reservation_id)}
+          onDelivery={(error) => {
+            setChecking(null);
+            const text = !error
+              ? "تحویل ثبت شد و پرونده بسته شد."
+              : error instanceof ApiError && error.status === 403
+                ? "دیگر مسئول این پرونده نیستید. تحویل ثبت نشد."
+                : "تحویل ثبت نشد. وضعیت فعلی رزرو را بررسی کنید.";
+            setNotice({ id: active.reservation_id, error: !!error, text });
+          }}
+          onCancellation={(error) => {
             if (error instanceof ApiError && error.status === 422) return;
             const id = active.reservation_id;
             const text = !error
@@ -57,17 +98,22 @@ export function CancellationPanel({ active, ...access }: Props) {
   );
 }
 
-function CancelForm({
+function ReservationActions({
   active,
+  checking,
   clearNotice,
-  onResult,
+  onCancellation,
+  onDelivery,
+  onUncertain,
   ...access
 }: Access & {
   active: ActiveReservation;
+  checking: boolean;
   clearNotice: () => void;
-  onResult: (error: Error | null) => void;
+  onCancellation: (error: Error | null) => void;
+  onDelivery: (error: Error | null) => void;
+  onUncertain: () => void;
 }) {
-  const [open, setOpen] = useState(false);
   const hintId = useId();
   const scope = useContext(DraftContext);
   const [localStore] = useState(createDraftStore);
@@ -85,12 +131,20 @@ function CancelForm({
     access,
     store,
     active,
-    onResult,
+    onCancellation,
+  );
+  const delivery = useDelivery(access, active, onDelivery, onUncertain);
+  const [action, setAction] = useState<"cancel" | "deliver" | null>(
+    !retry && !pending && (delivery.pending || delivery.retry)
+      ? "deliver"
+      : null,
   );
   // A later reassignment can restore this same reservation. Block only the rejected form.
   if (
-    mutation.error instanceof ApiError &&
-    [403, 404, 409].includes(mutation.error.status)
+    [mutation.error, delivery.mutation.error].some(
+      (error) =>
+        error instanceof ApiError && [403, 404, 409].includes(error.status),
+    )
   )
     return null;
   const reason = draft?.text.trim();
@@ -111,20 +165,48 @@ function CancelForm({
             شمارهٔ رزرو {formatReservationId(active.reservation_id)}
           </p>
         </div>
-        {!open && !retry && !pending && (
-          <button
-            type="button"
-            className="min-h-11 cursor-pointer rounded-xl border border-red-300 px-4 py-2 font-bold text-red-800 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-800"
-            onClick={() => {
-              clearNotice();
-              setOpen(true);
-            }}
-          >
-            لغو رزرو
-          </button>
+        {!action && !retry && !pending && !delivery.pending && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={primary}
+              onClick={() => {
+                clearNotice();
+                setAction("deliver");
+              }}
+            >
+              ثبت تحویل
+            </button>
+            <button
+              type="button"
+              className="min-h-11 cursor-pointer rounded-xl border border-red-300 px-4 py-2 font-bold text-red-800 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-800"
+              onClick={() => {
+                clearNotice();
+                setAction("cancel");
+              }}
+            >
+              لغو رزرو
+            </button>
+          </div>
         )}
       </div>
-      {retry ? (
+      {delivery.pending ? (
+        <p role="status">
+          {checking ? "در حال بررسی وضعیت تحویل…" : "در حال ثبت تحویل…"}
+        </p>
+      ) : action === "deliver" ? (
+        <DeliveryConfirmation
+          retry={!!delivery.retry}
+          onConfirm={() => {
+            clearNotice();
+            delivery.send(delivery.retry ?? { key: crypto.randomUUID() });
+          }}
+          onDismiss={() => {
+            clearNotice();
+            setAction(null);
+          }}
+        />
+      ) : retry ? (
         <>
           <p role="alert" className="text-amber-950 leading-6">
             پاسخ لغو نرسید. برای بررسی نتیجه، همان درخواست را دوباره بفرستید.
@@ -137,9 +219,9 @@ function CancelForm({
             تلاش دوباره
           </button>
         </>
-      ) : pending && !open ? (
+      ) : pending && !action ? (
         <p role="status">در حال لغو رزرو…</p>
-      ) : open ? (
+      ) : action === "cancel" ? (
         <form
           aria-label="لغو رزرو"
           className="grid min-w-0 gap-3"
@@ -191,7 +273,7 @@ function CancelForm({
               disabled={pending}
               onClick={() => {
                 mutation.reset();
-                setOpen(false);
+                setAction(null);
               }}
             >
               انصراف
@@ -200,5 +282,50 @@ function CancelForm({
         </form>
       ) : null}
     </section>
+  );
+}
+
+function DeliveryConfirmation({
+  retry,
+  onConfirm,
+  onDismiss,
+}: {
+  retry: boolean;
+  onConfirm: () => void;
+  onDismiss: () => void;
+}) {
+  const hintId = useId();
+  return (
+    <div className="grid gap-3">
+      {retry ? (
+        <p id={hintId} role="alert" className="leading-6 text-amber-950">
+          پاسخ تحویل نرسید. طبق آخرین بررسی، این رزرو هنوز فعال است. با تلاش
+          دوباره همان درخواست ارسال می‌شود.
+        </p>
+      ) : (
+        <p id={hintId} className="leading-6 text-slate-800">
+          وسیله را به مسافر تحویل دادید؟ با تأیید شما پرونده بسته می‌شود و مسافر
+          پیام تحویل را می‌بیند.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={primary + " grow"}
+          aria-describedby={hintId}
+          onClick={onConfirm}
+        >
+          {retry ? "تلاش دوباره" : "تأیید تحویل"}
+        </button>
+        <button
+          type="button"
+          autoFocus
+          className={secondary}
+          onClick={onDismiss}
+        >
+          انصراف
+        </button>
+      </div>
+    </div>
   );
 }
