@@ -40,6 +40,7 @@ NAMES = {
 }
 
 PRIVATE_COLUMNS = {
+    "items": {"merge_reason", "merge_request_id", "merge_request_hash"},
     "cases": {"close_reason"},
     "case_events": {"request_id", "request_hash"},
     "reservations": {"reserve_reason", "cancel_reason"},

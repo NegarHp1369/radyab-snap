@@ -6,7 +6,6 @@ from fastapi import APIRouter, Body, Header, Path, Response
 from app.accounts.dependencies import OperatorDep
 from app.db import SessionDep
 from app.errors import private_validation
-from app.pending import Pending
 
 from .cancel_schemas import CancellationError, CancelReservationInput, CancelReservationResult
 from .cancellation import cancel_reservation as cancel_reservation_service
@@ -14,6 +13,8 @@ from .closure import close_case as close_case_service
 from .closure_schemas import CloseCaseInput, CloseCaseResult
 from .delivery import deliver_item as deliver_item_service
 from .delivery_schemas import DeliverItemInput, DeliverItemResult
+from .event_schemas import CaseEventResult
+from .events import list_case_events as list_case_events_service
 from .schemas import ReservationError, ReserveItemInput, ReserveItemResult
 from .service import reserve_item as reserve_item_service
 
@@ -22,6 +23,7 @@ INVALID_INPUT = "Invalid reservation input"
 INVALID_CANCELLATION_INPUT = "Invalid cancellation input"
 INVALID_DELIVERY_INPUT = "Invalid delivery input"
 INVALID_CLOSURE_INPUT = "Invalid case closure input"
+INVALID_CASE_ID = "Invalid case ID"
 
 
 @router.post(
@@ -120,6 +122,21 @@ async def close_case(
     return await close_case_service(db, operator, id, idempotency_key, payload)
 
 
-@router.get("/cases/{id}/events", status_code=501)
-async def list_case_events(id: int) -> Pending:
-    return Pending()
+@router.get(
+    "/cases/{id}/events",
+    responses={
+        401: {"model": ReservationError, "description": "Invalid session"},
+        403: {"model": ReservationError, "description": "Operators only"},
+        404: {"model": ReservationError, "description": "Case not found"},
+        422: {"model": ReservationError, "description": INVALID_CASE_ID},
+    },
+)
+@private_validation(INVALID_CASE_ID)
+async def list_case_events(
+    id: Annotated[int, Path(gt=0, lt=2**63)],
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+) -> list[CaseEventResult]:
+    response.headers["Cache-Control"] = "no-store"
+    return await list_case_events_service(db, operator, id)

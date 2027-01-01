@@ -2,8 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
+import { CaseHistory } from "../reservations/CaseHistory";
 import { CloseCaseAction } from "../reservations/CloseCaseAction";
 import { AcceptCaseAction, AcceptanceFeedback } from "./AcceptCaseAction";
+import { OperatorReply } from "./OperatorReply";
+import { TransferCaseAction, useCaseTransfer } from "./TransferCaseAction";
 
 const tabs = [
   ["waiting", "در انتظار"],
@@ -78,6 +81,10 @@ function Queue({
   }, [term, debouncing]);
   const [kind, setKind] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
+  const [replyUnavailable, setReplyUnavailable] = useState(false);
+  const [revokedCase, setRevokedCase] = useState<number | null>(null);
+  const transferAccess = { accountId, token, sessionSignal, onReauthenticate };
+  const transfer = useCaseTransfer(transferAccess, setRevokedCase);
   const [feedbackCase, setFeedbackCase] = useState<Summary | null>(null);
   const params = new URLSearchParams({ status: tab });
   if (tab === "in_progress") params.set("mine", "true");
@@ -104,12 +111,15 @@ function Queue({
     !query.isFetching &&
     !rows.some((row) => row.id === selected);
   useEffect(() => {
-    if (!removed) return;
+    if (!removed || selected === revokedCase) return;
     // A queue refresh can remove the row before its result has been read.
+    // User navigation and filter changes clear the selection via select().
+    if (tab === "in_progress") setReplyUnavailable(true);
     setSelected(null);
     onSelect?.(null);
-  }, [removed, onSelect]);
+  }, [removed, selected, revokedCase, tab, onSelect]);
   function select(row: Summary | null) {
+    setReplyUnavailable(false);
     const id = row?.id ?? null;
     setFeedbackCase(
       row &&
@@ -119,6 +129,7 @@ function Queue({
         : null,
     );
     if (id === selected) return;
+    setRevokedCase(null);
     setSelected(id);
     onSelect?.(id);
   }
@@ -132,18 +143,35 @@ function Queue({
     tab === "in_progress" &&
     query.isSuccess &&
     rows.some((row) => row.id === selected && canClose(row));
-  const closure = feedbackCase?.status === "in_progress" && (
-    <CloseCaseAction
-      key={feedbackCase.id}
-      caseId={feedbackCase.id}
-      trackingCode={feedbackCase.tracking_code}
-      accountId={accountId}
-      token={token}
-      sessionSignal={sessionSignal}
-      onReauthenticate={onReauthenticate}
-      inQueue={inQueue}
-    />
+  // A transfer can finish before or after the row leaves My Cases.
+  const revoked = feedbackCase?.id === revokedCase;
+  const transferredVersion =
+    selected === null ? -1 : transfer.transferredVersion(selected);
+  // After transfer, a stale queue row cannot authorize closure. Wait for
+  // the same fresh assignment check as replies before offering it again.
+  const verifyReassignment = transferredVersion >= 0 && !replyUnavailable;
+  const unavailableNotice = replyUnavailable && !revoked && (
+    <p role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-950">
+      امکان ارسال پیام به این پرونده را ندارید. ممکن است مسئول پرونده تغییر کرده
+      یا پرونده بسته شده باشد. پیش‌نویس شما محفوظ است.
+    </p>
   );
+  const closure =
+    feedbackCase?.status === "in_progress" && !revoked ? (
+      <CloseCaseAction
+        key={feedbackCase.id}
+        caseId={feedbackCase.id}
+        trackingCode={feedbackCase.tracking_code}
+        accountId={accountId}
+        token={token}
+        sessionSignal={sessionSignal}
+        onReauthenticate={onReauthenticate}
+        inQueue={inQueue}
+        unavailableNotice={unavailableNotice}
+      />
+    ) : (
+      unavailableNotice
+    );
   return (
     <section
       dir="rtl"
@@ -218,6 +246,7 @@ function Queue({
           trackingCode={feedbackCase.tracking_code}
         />
       )}
+      {transfer.feedback}
       {!inQueue && closure}
       {debouncing || query.isPending ? (
         <p role="status">در حال دریافت پرونده‌ها…</p>
@@ -252,7 +281,7 @@ function Queue({
               <button
                 type="button"
                 aria-pressed={selected === row.id}
-                aria-expanded={renderSelectedCase && selected === row.id}
+                aria-expanded={selected === row.id}
                 onClick={() => select(selected === row.id ? null : row)}
                 className="w-full rounded-xl border border-slate-200 p-4 text-start aria-pressed:border-emerald-700 aria-pressed:bg-emerald-50"
               >
@@ -290,12 +319,52 @@ function Queue({
                   />
                 </div>
               )}
-              {selected === row.id && inQueue && closure}
+              {selected === row.id &&
+                tab === "in_progress" &&
+                row.status === "in_progress" &&
+                revokedCase !== row.id &&
+                !replyUnavailable && (
+                  <OperatorReply
+                    accountId={accountId}
+                    caseId={row.id}
+                    token={token}
+                    onUnavailable={() => setReplyUnavailable(true)}
+                    transferredVersion={transferredVersion}
+                    renderAssignmentAction={(version) => (
+                      <>
+                        <TransferCaseAction
+                          {...transferAccess}
+                          caseId={row.id}
+                          trackingCode={row.tracking_code}
+                          version={version}
+                          transfer={transfer}
+                        />
+                        {inQueue && verifyReassignment && closure}
+                      </>
+                    )}
+                  />
+                )}
+              {selected === row.id && inQueue && !verifyReassignment && closure}
+              {selected === row.id &&
+                Number.isSafeInteger(row.id) &&
+                row.id > 0 && (
+                  <CaseHistory
+                    accountId={accountId}
+                    caseId={row.id}
+                    token={token}
+                    sessionSignal={sessionSignal}
+                    onReauthenticate={onReauthenticate}
+                  />
+                )}
               {selected === row.id && renderSelectedCase?.(row.id)}
             </li>
           ))}
         </ul>
       )}
+      {selected !== null &&
+        selected === revokedCase &&
+        !rows.some((row) => row.id === selected) &&
+        renderSelectedCase?.(selected)}
     </section>
   );
 }

@@ -19,6 +19,23 @@ class ItemError(BaseModel):
     detail: str
 
 
+class MergeItemInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_item_id: int = Field(strict=True, gt=0, lt=2**63)
+    reason: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=2000, pattern=r"^[^\x00]+$"
+        ),
+    ]
+
+
+class MergeItemResult(BaseModel):
+    root_item_id: int
+    merged_item_id: int
+
+
 class VehicleResult(BaseModel):
     id: int
     plate: str

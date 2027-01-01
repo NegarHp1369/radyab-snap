@@ -66,6 +66,7 @@ function Search({
         token={token}
         sessionSignal={sessionSignal}
         itemId={selectedItemId}
+        onSelectItem={onSelectItem}
         onBack={() => onSelectItem(null)}
         onReauthenticate={onReauthenticate}
       />

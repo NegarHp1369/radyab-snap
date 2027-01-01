@@ -1,5 +1,6 @@
-"""Tickets 24 and 25: operator item search and passenger case suggestions."""
+"""Tickets 24, 25, 32 and 33: item search, matches and confirmed merges."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -10,8 +11,8 @@ from uuid import uuid4
 import pytest
 from argon2 import PasswordHasher
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select, update
+from httpx import ASGITransport, AsyncClient, Response
+from sqlalchemy import delete, select, text, update
 
 from app.main import create_app
 from app.models import (
@@ -64,8 +65,8 @@ def app(database_url: str, tmp_path: Path) -> FastAPI:
 
 
 @pytest.fixture
-async def scenario(app: FastAPI) -> AsyncIterator[Scenario]:
-    """Three reports: two in the first car merged into one item, one in the second car."""
+async def separate_items(app: FastAPI) -> AsyncIterator[Scenario]:
+    """Two independent reports in the first car, one in the second car."""
     prefix = uuid4().hex[:8].upper()
     password = token_urlsafe()
     hashed = PasswordHasher().hash(password)
@@ -109,10 +110,6 @@ async def scenario(app: FastAPI) -> AsyncIterator[Scenario]:
                         private_mark=mark,
                     )
                 )
-            # The merge endpoint belongs to ticket 32. Record an approved merge directly.
-            items[1].merged_into_id = items[0].id
-            items[1].merged_by = operator.id
-            items[1].merged_at = START + timedelta(hours=6)
 
         headers = []
         for user in (operator, passenger, other_operator):
@@ -144,22 +141,44 @@ async def scenario(app: FastAPI) -> AsyncIterator[Scenario]:
             passenger_ids = [passenger.id, second_passenger.id]
             trips = select(Trip.id).where(Trip.passenger_id.in_(passenger_ids))
             async with app.state.sessions.begin() as db:
-                await db.execute(delete(Reservation).where(Reservation.item_id.in_(item_ids)))
                 cases = select(Case.id).where(Case.trip_id.in_(trips))
                 await db.execute(delete(Message).where(Message.case_id.in_(cases)))
                 await db.execute(delete(CaseEvent).where(CaseEvent.case_id.in_(cases)))
+                await db.execute(delete(Reservation).where(Reservation.item_id.in_(item_ids)))
                 await db.execute(delete(Case).where(Case.trip_id.in_(trips)))
                 await db.execute(delete(Trip).where(Trip.passenger_id.in_(passenger_ids)))
                 await db.execute(delete(DriverReport).where(DriverReport.item_id.in_(item_ids)))
                 await db.execute(
                     update(Item)
                     .where(Item.id.in_(item_ids))
-                    .values(merged_into_id=None, merged_by=None, merged_at=None)
+                    .values(
+                        merged_into_id=None,
+                        merged_by=None,
+                        merged_at=None,
+                        merge_reason=None,
+                        merge_request_id=None,
+                        merge_request_hash=None,
+                    )
                 )
                 await db.execute(delete(Item).where(Item.id.in_(item_ids)))
                 await db.execute(delete(Vehicle).where(Vehicle.id.in_([v.id for v in vehicles])))
                 user_ids = [operator.id, other_operator.id, *passenger_ids]
                 await db.execute(delete(User).where(User.id.in_(user_ids)))
+
+
+@pytest.fixture
+async def scenario(app: FastAPI, separate_items: Scenario) -> Scenario:
+    async with app.state.sessions.begin() as db:
+        await db.execute(
+            update(Item)
+            .where(Item.id == separate_items.merged_item)
+            .values(
+                merged_into_id=separate_items.root_item,
+                merged_by=separate_items.operator_id,
+                merged_at=START + timedelta(hours=6),
+            )
+        )
+    return separate_items
 
 
 async def _reserve(
@@ -207,6 +226,239 @@ async def _reserve(
                 cancel_reason=cancel_reason,
             )
         )
+
+
+@pytest.fixture
+async def claims(app: FastAPI, separate_items: Scenario) -> tuple[int, int]:
+    data = separate_items
+    async with app.state.sessions.begin() as db:
+        for suffix, code in data.codes.items():
+            await db.execute(
+                update(DriverReport)
+                .where(DriverReport.tracking_code == code)
+                .values(tracking_code=f"F-{suffix}")
+            )
+            data.codes[suffix] = f"F-{suffix}"
+        cases = []
+        for passenger in (data.passenger_id, data.second_passenger_id):
+            trip = Trip(
+                passenger_id=passenger,
+                vehicle_id=data.first_vehicle,
+                origin="A",
+                destination="B",
+                ended_at=START,
+            )
+            db.add(trip)
+            await db.flush()
+            cases.append(
+                Case(
+                    trip_id=trip.id,
+                    tracking_code=uuid4().hex,
+                    kind="earbud_case",
+                    status="in_progress",
+                    operator_id=data.operator_id,
+                )
+            )
+        db.add_all(cases)
+        await db.flush()
+        return cases[0].id, cases[1].id
+
+
+async def reserve(data: Scenario, item: int, case: int) -> Response:
+    return await data.client.post(
+        f"{ITEMS}/{item}/reservations",
+        headers={**data.operator, "Idempotency-Key": str(uuid4())},
+        json={"case_id": case, "chat_version": 0, "reason": "تطبیق مشخصات"},
+    )
+
+
+async def merge(data: Scenario, source: int, target: int, key: str = "") -> Response:
+    return await data.client.post(
+        f"{ITEMS}/{source}/merge",
+        headers={**data.operator, "Idempotency-Key": key or str(uuid4())},
+        json={"target_item_id": target, "reason": "تأیید راننده"},
+    )
+
+
+async def check_codes(app: FastAPI, data: Scenario, reservation_id: int) -> None:
+    results = []
+    for code in ("F-71", "F-82", "F-93"):
+        response = await data.client.get(
+            ITEMS, params={"tracking_code": code}, headers=data.operator
+        )
+        assert response.status_code == 200
+        [item] = response.json()
+        results.append(item)
+    first, second, third = results
+    assert first == second
+    assert (first["id"], first["status"]) == (data.root_item, "reserved")
+    assert [row["tracking_code"] for row in first["reports"]] == ["F-71", "F-82"]
+    assert (third["item_ids"], third["status"]) == ([data.other_item], "available")
+    for item_id in (data.root_item, data.merged_item):
+        detail = await data.client.get(f"{ITEMS}/{item_id}", headers=data.operator)
+        assert detail.json()["active_reservation"]["reservation_id"] == reservation_id
+        assert "تأیید راننده" not in detail.text
+    async with app.state.sessions.begin() as db:
+        rows = await db.execute(
+            select(DriverReport.tracking_code, Item.id, Item.merged_into_id)
+            .join(Item, Item.id == DriverReport.item_id)
+            .where(DriverReport.tracking_code.in_(data.codes.values()))
+            .order_by(DriverReport.tracking_code)
+        )
+        assert rows.all() == [
+            ("F-71", data.root_item, None),
+            ("F-82", data.merged_item, data.root_item),
+            ("F-93", data.other_item, None),
+        ]
+        merged = await db.get(Item, data.merged_item)
+        assert merged.merged_by == data.operator_id and merged.merged_at
+        assert merged.merge_reason == "تأیید راننده"
+        live = await db.execute(
+            select(Reservation.id, Reservation.item_id).where(
+                Reservation.item_id.in_([data.root_item, data.merged_item, data.other_item]),
+                Reservation.status != "cancelled",
+            )
+        )
+        assert live.all() == [(reservation_id, data.root_item)]
+
+
+async def test_merge_conflicting_reservations(
+    app: FastAPI, separate_items: Scenario, claims: tuple[int, int]
+) -> None:
+    data = separate_items
+    first = await reserve(data, data.root_item, claims[0])
+    second = await reserve(data, data.merged_item, claims[1])
+    assert first.status_code == second.status_code == 201
+
+    async def snapshot() -> list:
+        async with app.state.sessions.begin() as db:
+            return [
+                (
+                    await db.execute(select(model.__table__).where(condition).order_by(model.id))
+                ).all()
+                for model, condition in (
+                    (Item, Item.id.in_([data.root_item, data.merged_item, data.other_item])),
+                    (DriverReport, DriverReport.tracking_code.in_(data.codes.values())),
+                    (Reservation, Reservation.case_id.in_(claims)),
+                    (Case, Case.id.in_(claims)),
+                    (CaseEvent, CaseEvent.case_id.in_(claims)),
+                    (Message, Message.case_id.in_(claims)),
+                )
+            ]
+
+    before = await snapshot()
+    key = str(uuid4())
+    response = await merge(data, data.root_item, data.merged_item, key)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Both items have active reservations"}
+    assert await snapshot() == before
+    cancelled = second.json()["reservation_id"]
+    url = f"/api/v1/reservations/{cancelled}/cancel"
+    for headers, status in ((data.other_operator, 403), (data.operator, 200)):
+        result = await data.client.post(
+            url, headers={**headers, "Idempotency-Key": str(uuid4())}, json={"reason": "رفع تعارض"}
+        )
+        assert result.status_code == status
+    success = await merge(data, data.root_item, data.merged_item, key)
+    assert success.status_code == 200
+    assert success.json() == {"root_item_id": data.root_item, "merged_item_id": data.merged_item}
+    after = await snapshot()
+    assert (await merge(data, data.root_item, data.merged_item, key)).json() == success.json()
+    assert (await merge(data, data.merged_item, data.root_item, key)).status_code == 409
+    assert await snapshot() == after
+    async with app.state.sessions.begin() as db:
+        row = await db.get(Reservation, cancelled)
+        assert (row.item_id, row.status, row.cancel_reason) == (
+            data.merged_item,
+            "cancelled",
+            "رفع تعارض",
+        )
+    await check_codes(app, data, first.json()["reservation_id"])
+
+
+async def test_merge_rejects_reservation_from_old_page(
+    app: FastAPI, separate_items: Scenario, claims: tuple[int, int]
+) -> None:
+    data = separate_items
+    first = await reserve(data, data.root_item, claims[0])
+    assert first.status_code == 201
+    page = await data.client.get(f"{ITEMS}/{data.merged_item}", headers=data.operator)
+    assert page.json()["status"] == "available"
+    assert (await merge(data, data.merged_item, data.root_item)).status_code == 200
+    stale = await reserve(data, page.json()["id"], claims[1])
+    assert stale.status_code == 409 and stale.json()["detail"] == "Item has been merged"
+    await check_codes(app, data, first.json()["reservation_id"])
+
+
+async def test_merge_racing_reservation_keeps_only_one_claim(
+    app: FastAPI, separate_items: Scenario, claims: tuple[int, int]
+) -> None:
+    data = separate_items
+    first = await reserve(data, data.root_item, claims[0])
+    assert first.status_code == 201
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        async with app.state.sessions.begin() as gate:
+            await gate.execute(select(Item.id).where(Item.id == data.merged_item).with_for_update())
+            merging = group.create_task(merge(data, data.merged_item, data.root_item))
+            blocked = text(
+                "SELECT EXISTS (SELECT FROM pg_locks "
+                "WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+            )
+            while not await gate.scalar(blocked):
+                if merging.done():
+                    pytest.fail("Merge did not wait for the locked item")
+            reserving = group.create_task(reserve(data, data.merged_item, claims[1]))
+            while not await gate.scalar(
+                text(
+                    "SELECT EXISTS (SELECT FROM pg_locks waiter JOIN pg_locks blocker "
+                    "ON blocker.pid = ANY(pg_blocking_pids(waiter.pid)) "
+                    "WHERE NOT waiter.granted AND NOT blocker.granted "
+                    "AND pg_backend_pid() = ANY(pg_blocking_pids(blocker.pid)))"
+                )
+            ):
+                if reserving.done():
+                    pytest.fail("Reservation did not wait behind the merge")
+    assert merging.result().status_code == 200
+    assert reserving.result().status_code == 409
+    await check_codes(app, data, first.json()["reservation_id"])
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+async def test_merge_protects_delivered_item(
+    app: FastAPI, separate_items: Scenario, conflict: bool
+) -> None:
+    data = separate_items
+    await _reserve(app, data, data.root_item, "delivered")
+    if conflict:
+        await _reserve(app, data, data.merged_item)
+    response = await merge(data, data.root_item, data.merged_item)
+    if conflict:
+        assert response.status_code == 409 and response.json()["detail"] == "Conflicting delivery"
+    else:
+        assert response.status_code == 200
+        assert response.json()["root_item_id"] == data.root_item
+        detail = await data.client.get(f"{ITEMS}/{data.merged_item}", headers=data.operator)
+        assert detail.json()["status"] == "delivered"
+
+
+async def test_merge_requires_operator_and_distinct_roots(separate_items: Scenario) -> None:
+    data = separate_items
+    url = f"{ITEMS}/{data.merged_item}/merge"
+    for headers, status in (({}, 401), (data.passenger, 403), (data.operator, 422)):
+        response = await data.client.post(
+            url,
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+            json={"target_item_id": data.root_item, "reason": " " if status == 422 else "private"},
+        )
+        assert response.status_code == status
+    assert (await merge(data, data.root_item, data.root_item)).status_code == 409
+    assert (await merge(data, data.root_item, data.other_item)).status_code == 409
+    assert (await merge(data, data.root_item, 2**62)).status_code == 404
+    responses = await asyncio.gather(
+        merge(data, data.merged_item, data.root_item), merge(data, data.root_item, data.merged_item)
+    )
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    assert (await merge(data, data.root_item, data.merged_item)).status_code == 409
 
 
 async def test_anonymous_and_passenger_cannot_search_or_read_items(scenario: Scenario) -> None:

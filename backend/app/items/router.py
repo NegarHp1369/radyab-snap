@@ -1,12 +1,13 @@
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Path, Query, Response
+from fastapi import APIRouter, Header, Path, Query, Response
 
 from app.accounts.dependencies import OperatorDep
 from app.db import SessionDep
 from app.errors import private_validation
-from app.pending import Pending
 
+from .merge import merge_items
 from .schemas import (
     DriverReportCreate,
     DriverReportResult,
@@ -17,6 +18,8 @@ from .schemas import (
     ItemFilters,
     ItemMatch,
     ItemSummary,
+    MergeItemInput,
+    MergeItemResult,
     VehicleResult,
 )
 from .service import create_driver_report as record_driver_report
@@ -27,6 +30,7 @@ from .service import update_driver_report as revise_driver_report
 
 router = APIRouter(tags=["Found items"])
 INVALID_DRIVER_REPORT_INPUT = "Invalid driver report input"
+INVALID_MERGE_INPUT = "Invalid merge input"
 
 
 @router.get(
@@ -143,6 +147,24 @@ async def list_matches(
     return await match_cases(db, id)
 
 
-@router.post("/items/{id}/merge", status_code=501)
-async def merge_item(id: int) -> Pending:
-    return Pending()
+@router.post(
+    "/items/{id}/merge",
+    responses={
+        401: {"model": ItemError, "description": "Invalid session"},
+        403: {"model": ItemError, "description": "Operators only"},
+        404: {"model": ItemError, "description": "Item not found"},
+        409: {"model": ItemError, "description": "Item, reservation or request conflict"},
+        422: {"model": ItemError, "description": INVALID_MERGE_INPUT},
+    },
+)
+@private_validation(INVALID_MERGE_INPUT)
+async def merge_item(
+    id: Annotated[int, Path(gt=0, lt=2**63)],
+    payload: MergeItemInput,
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+) -> MergeItemResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await merge_items(db, operator, id, idempotency_key, payload)
