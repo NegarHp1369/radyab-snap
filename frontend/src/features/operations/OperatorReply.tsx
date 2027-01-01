@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
@@ -17,6 +18,8 @@ type Props = {
   caseId: number;
   token: string;
   onUnavailable: () => void;
+  transferredVersion?: number;
+  renderAssignmentAction?: (version: number) => ReactNode;
 };
 
 type Detail = {
@@ -83,9 +86,15 @@ function useReplyDraft(accountId: number, caseId: number) {
   return { draft, confirm };
 }
 
-function assigned(data: Detail | undefined, caseId: number, accountId: number) {
+function assigned(
+  data: Detail | undefined,
+  caseId: number,
+  accountId: number,
+  transferredVersion: number,
+) {
   return (
     data?.case_id === caseId &&
+    data.version > transferredVersion &&
     data.status === "in_progress" &&
     data.operator?.id === accountId &&
     data.operator.role === "operator"
@@ -118,8 +127,10 @@ function Conversation({
   caseId,
   token,
   onUnavailable,
+  transferredVersion = -1,
   sessionSignal,
   reauthenticate,
+  renderAssignmentAction,
 }: Props & { sessionSignal: AbortSignal; reauthenticate: () => void }) {
   const client = useQueryClient();
   const detailPath = apiPaths.caseDetail(caseId);
@@ -184,7 +195,8 @@ function Conversation({
   // A cached row alone cannot authorize a newly opened conversation. Another
   // panel query can also change the current assignment while this one is open.
   const verified = detail.isFetchedAfterMount && detail.isSuccess;
-  const canReply = verified && assigned(detail.data, caseId, accountId);
+  const canReply =
+    verified && assigned(detail.data, caseId, accountId, transferredVersion);
   useEffect(() => {
     if (verified && !canReply) deny();
   }, [verified, canReply, deny]);
@@ -225,7 +237,12 @@ function Conversation({
     sessionSignal.throwIfAborted();
     if (pending.current) throw new Error("Reply already pending");
     const isCurrent = () =>
-      assigned(client.getQueryData<Detail>(detailKey), caseId, accountId);
+      assigned(
+        client.getQueryData<Detail>(detailKey),
+        caseId,
+        accountId,
+        transferredVersion,
+      );
     if (!isCurrent()) {
       deny();
       throw new Error("Case no longer assigned");
@@ -308,6 +325,7 @@ function Conversation({
       className="mt-5 rounded-2xl border border-emerald-200 p-4"
     >
       <h2 className="text-lg font-bold">گفت‌وگو با مسافر</h2>
+      {canReply && detail.data && renderAssignmentAction?.(detail.data.version)}
       {detail.isError || history.isError ? (
         <div role="alert" className="mt-3 text-red-800">
           دریافت گفت‌وگو انجام نشد.
