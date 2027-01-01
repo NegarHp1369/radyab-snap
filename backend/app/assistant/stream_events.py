@@ -1,8 +1,10 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from uuid import UUID
 
+import anyio
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -10,7 +12,7 @@ from app.models import AIRequest, Case
 
 from .complete import complete_reply
 from .events import format_event
-from .lifecycle import mark_reply_failed
+from .lifecycle import mark_reply_failed, mark_reply_interrupted
 from .service import generate_reply
 
 logger = logging.getLogger(__name__)
@@ -43,12 +45,57 @@ async def stream_reply_events(
     case_id: int,
     request_id: UUID,
 ) -> AsyncIterator[str]:
+    """Clean up an abandoned response even when the request task is cancelled."""
+    finished = False
+    try:
+        async with aclosing(_stream_reply_events(sessions, case_id, request_id)) as events:
+            async for event in events:
+                yield event
+        finished = True
+    except Exception:
+        finished = True
+        raise
+    finally:
+        if not finished:
+            with anyio.CancelScope(shield=True):
+                async with sessions.begin() as db:
+                    await mark_reply_interrupted(db, case_id, request_id, "client_disconnected")
+
+
+async def _stream_reply_events(
+    sessions: async_sessionmaker[AsyncSession],
+    case_id: int,
+    request_id: UUID,
+) -> AsyncIterator[str]:
     """Stream reply events and persist the final outcome."""
     chunks: list[str] = []
 
     try:
         async with aclosing(generate_reply(sessions, case_id)) as reply:
-            async for chunk in reply:
+            while True:
+                pending = asyncio.create_task(anext(reply))
+                try:
+                    while not pending.done():
+                        await asyncio.wait({pending}, timeout=0.25)
+                        if not pending.done() and not await can_publish_chunk(
+                            sessions, case_id, request_id
+                        ):
+                            yield format_event(
+                                "error",
+                                case_id=case_id,
+                                request_id=request_id,
+                                code="reply_not_current",
+                            )
+                            return
+                    try:
+                        chunk = pending.result()
+                    except StopAsyncIteration:
+                        break
+                finally:
+                    if not pending.done():
+                        pending.cancel()
+                        with anyio.CancelScope(shield=True):
+                            await asyncio.gather(pending, return_exceptions=True)
                 allowed = await can_publish_chunk(
                     sessions,
                     case_id,

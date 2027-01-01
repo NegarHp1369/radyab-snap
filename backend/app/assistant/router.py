@@ -4,8 +4,10 @@ from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
 from app.accounts.dependencies import CurrentUserDep
+from app.db import SessionDep
 from app.pending import Pending
 
+from .cancel import CancelResult, cancel_reply
 from .claim import claim_reply
 from .stream_events import stream_reply_events
 
@@ -34,9 +36,11 @@ async def stream_reply(
     )
 
 
-@router.post("/cases/{id}/stream/cancel", status_code=501)
-async def cancel_stream(id: int) -> Pending:
-    return Pending()
+@router.post("/cases/{id}/stream/cancel")
+async def cancel_stream(
+    id: int, request_id: UUID, user: CurrentUserDep, db: SessionDep
+) -> CancelResult:
+    return await cancel_reply(db, id, request_id, user)
 
 
 @router.get("/cases/{id}/summaries", status_code=501)
