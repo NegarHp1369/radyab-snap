@@ -1,4 +1,6 @@
 import { ApiError } from "../../api/client";
+import { CancellationPanel } from "../reservations/CancellationPanel";
+import { ReservationPanel } from "../reservations/ReservationPanel";
 import { itemKindLabels } from "./useDriverReports";
 import { itemStatusLabels, useItem, useItemMatches } from "./useItems";
 
@@ -27,6 +29,10 @@ export function ItemDetailPanel({
   const detail = useItem(accountId, token, sessionSignal, itemId);
   const status = detail.error instanceof ApiError ? detail.error.status : null;
   const denied = status === 401 || status === 403;
+  const active =
+    detail.data?.status === "reserved" && detail.data.id === itemId
+      ? detail.data.active_reservation
+      : null;
 
   return (
     <section aria-label="جزئیات وسیله" className="mt-6 space-y-4">
@@ -47,7 +53,7 @@ export function ItemDetailPanel({
         <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-900">
           این وسیله پیدا نشد.
         </p>
-      ) : detail.isError ? (
+      ) : !detail.data || denied ? (
         <div role="alert" className="rounded-xl bg-red-50 p-4 text-red-900">
           {denied
             ? "برای مشاهدهٔ جزئیات وسیله دوباره با حساب کارشناس وارد شوید."
@@ -62,17 +68,39 @@ export function ItemDetailPanel({
         </div>
       ) : (
         <div className="space-y-4 rounded-xl border border-slate-200 p-4 text-sm">
-          <p className="flex flex-wrap items-center justify-between gap-2 font-bold">
-            <span>
-              وضعیت مرجع: <span>{itemStatusLabels[detail.data.status]}</span>
-            </span>
-            {detail.data.item_ids.length > 1 && (
-              <span className="text-emerald-800">
-                {detail.data.reports.length} گزارش ادغام‌شده در یک وسیله
+          {detail.isRefetchError ? (
+            <p role="alert" className="text-red-900">
+              وضعیت تازهٔ وسیله دریافت نشد.
+              <button
+                className="mx-2 underline"
+                type="button"
+                onClick={() => void detail.refetch()}
+              >
+                به‌روزرسانی وضعیت
+              </button>
+            </p>
+          ) : (
+            <p className="flex flex-wrap items-center justify-between gap-2 font-bold">
+              <span>
+                وضعیت مرجع: <span>{itemStatusLabels[detail.data.status]}</span>
               </span>
-            )}
-          </p>
+              {detail.data.item_ids.length > 1 && (
+                <span className="text-emerald-800">
+                  {detail.data.reports.length} گزارش ادغام‌شده در یک وسیله
+                </span>
+              )}
+            </p>
+          )}
 
+          <CancellationPanel
+            key={`${accountId}:${itemId}`}
+            accountId={accountId}
+            itemId={itemId}
+            active={detail.isSuccess ? active : null}
+            token={token}
+            sessionSignal={sessionSignal}
+            onReauthenticate={onReauthenticate}
+          />
           <ul className="space-y-3" aria-label="سابقهٔ گزارش‌ها">
             {detail.data.reports.map((report) => (
               <li
@@ -110,6 +138,18 @@ export function ItemDetailPanel({
             onReauthenticate={onReauthenticate}
           />
         </div>
+      )}
+      {detail.data && !active && !denied && status !== 404 && (
+        <ReservationPanel
+          key={`${accountId}:${itemId}`}
+          accountId={accountId}
+          itemId={itemId}
+          available={detail.isSuccess && detail.data.status === "available"}
+          merged={detail.data.id !== itemId}
+          token={token}
+          sessionSignal={sessionSignal}
+          onReauthenticate={onReauthenticate}
+        />
       )}
     </section>
   );

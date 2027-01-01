@@ -100,9 +100,8 @@ async def get_item(
     db: SessionDep,
     response: Response,
 ) -> ItemDetail:
-    del operator
     response.headers["Cache-Control"] = "no-store"
-    return await fetch_item(db, id)
+    return await fetch_item(db, id, operator.id)
 
 
 @router.get(

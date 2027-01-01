@@ -13,6 +13,7 @@ from app.accounts.schemas import Identity
 from app.models import Case, DriverReport, Item, Message, Reservation, Trip, Vehicle
 
 from .schemas import (
+    ActiveReservation,
     DriverReportCreate,
     DriverReportResult,
     ItemDetail,
@@ -323,17 +324,36 @@ async def match_cases(db: AsyncSession, item_id: int) -> list[ItemMatch]:
     return list(matches.values())
 
 
-async def get_item(db: AsyncSession, item_id: int) -> ItemDetail:
+async def get_item(db: AsyncSession, item_id: int, operator_id: int) -> ItemDetail:
     """Resolve any merged ID to its root item and return every report of that root."""
     async with db.begin():
         await db.execute(READ_SNAPSHOT)
         tree = _item_tree()
         root_id = await _root_id(db, tree, item_id)
         [group] = await _load_groups(db, tree, [root_id])
+        active = None
+        if group.status == "reserved":
+            # Read the target and the item status in the same snapshot. A transfer
+            # changes who may cancel without rewriting the original reserved_by.
+            row = await db.execute(
+                select(
+                    Reservation.id.label("reservation_id"), Reservation.case_id, Case.tracking_code
+                )
+                .join(Case, Case.id == Reservation.case_id)
+                .where(
+                    Reservation.item_id == root_id,
+                    Reservation.status == "active",
+                    Case.operator_id == operator_id,
+                    Case.status == "in_progress",
+                )
+            )
+            if target := row.mappings().one_or_none():
+                active = ActiveReservation.model_validate(target)
     return ItemDetail(
         id=group.root_id,
         status=group.status,
         item_ids=group.item_ids,
+        active_reservation=active,
         reports=[
             ItemReportDetail(**_report_fields(report), private_mark=report.private_mark)
             for report in group.reports
