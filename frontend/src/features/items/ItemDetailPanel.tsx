@@ -2,6 +2,7 @@ import { ApiError } from "../../api/client";
 import { ActiveReservationPanel } from "../reservations/ActiveReservationPanel";
 import { ReservationPanel } from "../reservations/ReservationPanel";
 import { itemKindLabels } from "./useDriverReports";
+import { ItemMergePanel } from "./ItemMergePanel";
 import { itemStatusLabels, useItem, useItemMatches } from "./useItems";
 
 const dateTime = new Intl.DateTimeFormat("fa-IR", {
@@ -14,6 +15,7 @@ type Props = {
   token: string;
   sessionSignal: AbortSignal;
   itemId: number;
+  onSelectItem?: (id: number) => void;
   onBack: () => void;
   onReauthenticate: () => void;
 };
@@ -23,6 +25,7 @@ export function ItemDetailPanel({
   token,
   sessionSignal,
   itemId,
+  onSelectItem,
   onBack,
   onReauthenticate,
 }: Props) {
@@ -131,6 +134,17 @@ export function ItemDetailPanel({
               </li>
             ))}
           </ul>
+          {detail.data && onSelectItem && (
+            <ItemMergePanel
+              accountId={accountId}
+              token={token}
+              sessionSignal={sessionSignal}
+              item={detail.data}
+              itemId={itemId}
+              onSelectItem={onSelectItem}
+              onReauthenticate={onReauthenticate}
+            />
+          )}
           <MatchingCases
             accountId={accountId}
             token={token}

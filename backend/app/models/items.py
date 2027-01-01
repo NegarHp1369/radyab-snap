@@ -1,4 +1,5 @@
 from datetime import datetime
+from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
@@ -16,6 +17,14 @@ class Item(Base):
             name="ck_items_2",
         ),
         sa.Index(None, "merged_into_id"),
+        sa.UniqueConstraint("merged_by", "merge_request_id", name="one_item_merge_per_request"),
+        sa.CheckConstraint(
+            "(merge_reason IS NULL AND merge_request_id IS NULL AND merge_request_hash IS NULL)"
+            " OR (merged_by IS NOT NULL AND merge_reason IS NOT NULL AND "
+            "length(btrim(merge_reason)) > 0 AND merge_request_id IS NOT NULL "
+            "AND merge_request_hash IS NOT NULL)",
+            name="ck_items_merge_request",
+        ),
     )
     id: Mapped[int] = mapped_column(sa.BigInteger, sa.Identity(), primary_key=True)
     merged_into_id: Mapped[int | None] = mapped_column(
@@ -25,6 +34,9 @@ class Item(Base):
         sa.BigInteger, sa.ForeignKey("users.id", ondelete="RESTRICT")
     )
     merged_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    merge_reason: Mapped[str | None] = mapped_column(sa.Text)
+    merge_request_id: Mapped[UUID | None] = mapped_column(sa.Uuid)
+    merge_request_hash: Mapped[str | None] = mapped_column(sa.Text)
     version: Mapped[int] = mapped_column(sa.BigInteger, server_default=sa.text("0"))
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.text("now()")
