@@ -40,7 +40,13 @@ const receipt = (cancelled: number | null) =>
     cancelled_reservation_id: cancelled,
   });
 const detail = (status: string, operator = user.id) =>
-  Response.json({ case_id: row.id, status, operator: { id: operator } });
+  Response.json({
+    case_id: row.id,
+    status,
+    operator: { id: operator, role: "operator" },
+    version: 1,
+    chat_version: 1,
+  });
 const button = (name: string) =>
   screen.getByRole<HTMLButtonElement>("button", { name });
 const edit = (value: string) =>
@@ -48,12 +54,16 @@ const edit = (value: string) =>
 
 async function setup() {
   const post = vi.fn<() => Promise<Response>>();
-  const read = vi.fn<() => Promise<Response>>();
+  const read = vi.fn<() => Promise<Response>>(() =>
+    Promise.resolve(detail("in_progress")),
+  );
   let removed = false;
   const request = vi.fn<typeof fetch>(async (path, init) => {
     if (path === apiPaths.closeCase(row.id) && init?.method === "POST")
       return post();
     if (path === apiPaths.caseDetail(row.id)) return read();
+    if (path === apiPaths.messages(row.id) + "?after=0")
+      return Response.json([]);
     if (path === mine)
       return Response.json([
         ...(removed ? [] : [row]),
@@ -87,6 +97,8 @@ async function setup() {
   fireEvent.click(button("پرونده‌های من"));
   fireEvent.click(await screen.findByText("C-05"));
   fireEvent.click(button(action));
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  read.mockClear();
   const posts = () =>
     request.mock.calls
       .filter(([, init]) => init?.method === "POST")
@@ -161,7 +173,8 @@ it("recovers a closed case without assuming delivery or resending a lost write",
   expect(screen.queryByText(/رزرو لغو شد|تحویل ثبت شد/)).toBeNull();
   expect(screen.queryByText(confirm)).toBeNull();
   expect(post).toHaveBeenCalledTimes(1);
-  expect(read).toHaveBeenCalledTimes(1);
+  // The recovery read is followed by the conversation's detail refresh.
+  expect(read).toHaveBeenCalledTimes(2);
 });
 
 it("checks again after reconnect and only retries the exact original write on request", async () => {
@@ -217,7 +230,8 @@ it("only rechecks status manually and blocks retry after reassignment", async ()
   expect(screen.queryByLabelText(label)).toBeNull();
   expect(screen.queryByText("تلاش دوباره")).toBeNull();
   expect(post).toHaveBeenCalledTimes(1);
-  expect(read).toHaveBeenCalledTimes(2);
+  // Two recovery reads, plus the conversation detail refresh after denial.
+  expect(read).toHaveBeenCalledTimes(3);
 });
 
 it("keeps validation errors private and starts a new intent after editing", async () => {
@@ -227,7 +241,9 @@ it("keeps validation errors private and starts a new intent after editing", asyn
     .mockResolvedValueOnce(receipt(null));
   edit(reason);
   fireEvent.click(button(confirm));
-  const alert = await screen.findByRole("alert");
+  const alert = await screen.findByText(
+    "دلیل بستن پرونده را بررسی و اصلاح کنید.",
+  );
   expect(alert.textContent).not.toContain(reason);
   expect(button(confirm).disabled).toBe(true);
   const next = "دلیل اصلاح‌شده";
@@ -238,7 +254,8 @@ it("keeps validation errors private and starts a new intent after editing", asyn
   expect(new Headers(posts()[0].headers).get("Idempotency-Key")).not.toBe(
     new Headers(posts()[1].headers).get("Idempotency-Key"),
   );
-  expect(read).not.toHaveBeenCalled();
+  // A successful close refreshes the selected conversation's detail.
+  expect(read).toHaveBeenCalledTimes(1);
 });
 
 it("can dismiss without closing and does not apply a late response to a different selection", async () => {
@@ -274,11 +291,17 @@ it.each([403, 404, 409])(
     post.mockResolvedValueOnce(Response.json({ detail: reason }, { status }));
     edit(reason);
     fireEvent.click(button(confirm));
-    const alert = await screen.findByRole("alert");
+    const alert = await screen.findByText(
+      status === 409
+        ? /درخواست بستن پرونده رد شد/
+        : /این پرونده دیگر در دسترس شما نیست/,
+    );
     expect(alert.textContent).not.toContain(reason);
     expect(screen.queryByLabelText(label)).toBeNull();
     expect(screen.queryByText("تلاش دوباره")).toBeNull();
-    expect(read).not.toHaveBeenCalled();
+    // The panel refreshes the conversation detail after a terminal response;
+    // the close action itself must not start a recovery read or retry write.
+    expect(read).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -326,7 +349,7 @@ it("can start a new attempt when a rejected case returns to my queue", async () 
     .mockResolvedValueOnce(receipt(null));
   edit(reason);
   fireEvent.click(button(confirm));
-  await screen.findByRole("alert");
+  await screen.findByText(/این پرونده دیگر در دسترس شما نیست/);
   fireEvent.click(button("در انتظار"));
   await screen.findByText("بدون کارشناس");
   fireEvent.click(button("پرونده‌های من"));
