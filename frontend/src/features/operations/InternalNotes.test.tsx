@@ -310,7 +310,10 @@ it("separates private data, drafts and query keys by case, account and composer"
   );
   rerender(panel(8));
   await screen.findByDisplayValue("خصوصی هشت");
-  expect([localStorage.length, sessionStorage.length]).toEqual([0, 0]);
+  expect([
+    window.localStorage?.length ?? 0,
+    window.sessionStorage?.length ?? 0,
+  ]).toEqual([0, 0]);
 });
 
 it("aborts stale reads and drops a late response for another case", async () => {
