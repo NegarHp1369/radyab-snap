@@ -289,13 +289,18 @@ Table items {
   merged_into_id bigint [note: 'ارجاع به وسیلهٔ مرجع پس از ادغام']
   merged_by bigint [note: 'کارشناس تأییدکنندهٔ ادغام']
   merged_at timestamptz [note: 'زمان ادغام']
+  merge_reason text [note: 'دلیل داخلی تأیید کارشناس']
+  merge_request_id uuid [note: 'کلید ثابت درخواست ادغام']
+  merge_request_hash text [note: 'اثر انگشت مسیر و ورودی ادغام']
   version bigint [not null, note: 'نسخهٔ مشخصات و وضعیت رزرو']
   created_at timestamptz [not null, note: 'زمان ثبت اولیه']
   indexes {
     merged_into_id
+    (merged_by, merge_request_id) [unique, name: 'one_item_merge_per_request']
   }
   checks {
     `merged_into_id IS NULL OR merged_into_id <> id`
+    `(merge_reason IS NULL AND merge_request_id IS NULL AND merge_request_hash IS NULL) OR (merged_by IS NOT NULL AND merge_reason IS NOT NULL AND length(btrim(merge_reason)) > 0 AND merge_request_id IS NOT NULL AND merge_request_hash IS NOT NULL)`
     `(merged_into_id IS NULL) = (merged_by IS NULL) AND (merged_by IS NULL) = (merged_at IS NULL)`
   }
   Note: '''

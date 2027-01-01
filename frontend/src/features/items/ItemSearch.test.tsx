@@ -143,6 +143,65 @@ function setup(handler: (url: string) => Response = defaultFetch) {
   return { request, onReauthenticate, itemUrls };
 }
 
+it("requires confirmation, explains conflicting reservations and refreshes after retry", async () => {
+  const first = { ...merged, item_ids: [10], reports: [merged.reports[0]] };
+  const second = {
+    id: 11,
+    status: "reserved",
+    item_ids: [11],
+    reports: [merged.reports[1]],
+  };
+  let attempts = 0;
+  const { request } = setup((url) => {
+    if (url === "/api/v1/items/10/merge") {
+      attempts++;
+      return attempts === 1
+        ? Response.json(
+            { detail: "Both items have active reservations" },
+            { status: 409 },
+          )
+        : Response.json({ root_item_id: 10, merged_item_id: 11 });
+    }
+    if (url === "/api/v1/items/10" && attempts < 2)
+      return Response.json({ ...first, reports: [mergedDetail.reports[0]] });
+    if (url.startsWith("/api/v1/items?") || url === "/api/v1/items")
+      return Response.json(attempts === 2 ? [merged] : [first, second]);
+    return defaultFetch(url);
+  });
+  fireEvent.click(
+    (await screen.findAllByRole("button", { name: "مشاهدهٔ جزئیات" }))[0],
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "ادغام گزارش تکراری" }),
+  );
+  const option = await screen.findByRole("option", { name: /F-82/ });
+  expect(screen.queryByRole("option", { name: /F-71/ })).toBeNull();
+  fireEvent.change(screen.getByLabelText("گزارش مقصد"), {
+    target: { value: (option as HTMLOptionElement).value },
+  });
+  const confirm = screen.getByRole("button", { name: "تأیید ادغام" });
+  expect(confirm.hasAttribute("disabled")).toBe(true);
+  fireEvent.change(screen.getByLabelText("دلیل ادغام"), {
+    target: { value: " تأیید راننده " },
+  });
+  expect(attempts).toBe(0);
+  fireEvent.click(confirm);
+  await screen.findByText(/هر دو وسیله رزرو فعال دارند/);
+  expect(attempts).toBe(1);
+  const sent = request.mock.calls.find(([url]) =>
+    String(url).endsWith("/merge"),
+  )?.[1];
+  expect(sent?.method).toBe("POST");
+  expect(JSON.parse(String(sent?.body))).toEqual({
+    target_item_id: 11,
+    reason: "تأیید راننده",
+  });
+  expect(new Headers(sent?.headers).has("Idempotency-Key")).toBe(true);
+  fireEvent.click(confirm);
+  await screen.findByText(/گزارش‌ها ادغام شدند/);
+  await screen.findByText(/۲ گزارش ادغام‌شده|2 گزارش ادغام‌شده/);
+});
+
 it("shows merged codes as one item and the second car's code separately", async () => {
   setup();
   expect(await screen.findByText("F-71")).toBeTruthy();
@@ -245,7 +304,8 @@ it("compares a passenger report against the matching driver reports without merg
   expect(list.textContent).toContain(match.reason);
   expect(list.querySelector("time")?.dateTime).toBe(match.trip_ended_at);
   expect(list.textContent).not.toContain("لولا");
-  expect(screen.queryByRole("button", { name: /ادغام/ })).toBeNull();
+  expect(within(list).queryByRole("button", { name: /ادغام/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "تأیید ادغام" })).toBeNull();
   expect(
     request.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET"),
   ).toBe(true);
