@@ -35,8 +35,12 @@ _notes = sa.select(
 
 
 async def find_cases(
-    db: AsyncSession, operator: Identity, filters: CaseFilters
-) -> list[CaseSummary]:
+    db: AsyncSession,
+    operator: Identity,
+    filters: CaseFilters,
+    *,
+    include_version: bool = False,
+) -> tuple[list[CaseSummary], str | None]:
     statement = sa.select(
         Case.id, Case.tracking_code, Case.kind, Case.status, User.display_name.label("assignee")
     ).outerjoin(User, User.id == Case.operator_id)
@@ -46,8 +50,23 @@ async def find_cases(
         statement = statement.where(Case.operator_id == operator.id)
     if filters.q:
         statement = statement.where(Case.tracking_code.icontains(filters.q, autoescape=True))
-    rows = await db.execute(statement.order_by(Case.created_at.desc(), Case.id.desc()))
-    return [CaseSummary.model_validate(row) for row in rows.mappings()]
+    if not include_version:
+        rows = await db.execute(statement.order_by(Case.created_at.desc(), Case.id.desc()))
+        return [CaseSummary.model_validate(row) for row in rows.mappings()], None
+
+    queue = statement.add_columns(Case.operator_id, Case.version, Case.created_at).subquery()
+    snapshot = sa.select(sa.cast(sa.func.pg_current_snapshot(), sa.Text).label("snapshot"))
+    anchor = snapshot.subquery()
+    # The outer join carries the same statement's snapshot even for an empty queue.
+    rows = await db.execute(
+        sa.select(anchor.c.snapshot, queue)
+        .select_from(anchor.outerjoin(queue, sa.true()))
+        .order_by(queue.c.created_at.desc(), queue.c.id.desc())
+    )
+    result = rows.mappings().all()
+    return [CaseSummary.model_validate(row) for row in result if row["id"] is not None], result[0][
+        "snapshot"
+    ]
 
 
 async def request_operator(

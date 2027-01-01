@@ -59,7 +59,7 @@ async def list_messages(
     user: CurrentUserDep,
     response: Response,
     after: int = Query(default=0, ge=0),
-) -> list[dict]:
+) -> list[MessageResult]:
     response.headers["Cache-Control"] = "no-store"
     return await list_case_messages(db, id, after, user)
 

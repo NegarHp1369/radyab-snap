@@ -1,10 +1,27 @@
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
 import { CaseHistory } from "../reservations/CaseHistory";
 import { CloseCaseAction } from "../reservations/CloseCaseAction";
 import { AcceptCaseAction, AcceptanceFeedback } from "./AcceptCaseAction";
+import {
+  caseVersion,
+  createCaseFreshness,
+  readCaseList,
+} from "./caseFreshness";
+import {
+  dashboardAccessDenied,
+  dashboardRefreshMs,
+  readDashboard,
+} from "./dashboardRead";
 import { OperatorReply } from "./OperatorReply";
 import { TransferCaseAction, useCaseTransfer } from "./TransferCaseAction";
 
@@ -28,7 +45,13 @@ type Summary = {
   kind: keyof typeof kinds;
   status: Tab | "ai_active";
   assignee: string | null;
+  version?: number;
+  operator_id?: number | null;
 };
+
+function legacyRows(rows?: Summary[]) {
+  return !!rows?.length && rows.every((row) => row.version === undefined);
+}
 
 function canAccept(row: Summary) {
   return (
@@ -69,6 +92,11 @@ function Queue({
   onSelect,
   renderSelectedCase,
 }: Props) {
+  const client = useQueryClient();
+  const freshness = useMemo(
+    () => createCaseFreshness(sessionSignal),
+    [sessionSignal],
+  );
   const [tab, setTab] = useState<Tab>("waiting");
   const [search, setSearch] = useState("");
   const [settledSearch, setSettledSearch] = useState("");
@@ -84,27 +112,115 @@ function Queue({
   const [replyUnavailable, setReplyUnavailable] = useState(false);
   const [revokedCase, setRevokedCase] = useState<number | null>(null);
   const transferAccess = { accountId, token, sessionSignal, onReauthenticate };
-  const transfer = useCaseTransfer(transferAccess, setRevokedCase);
+  const transfer = useCaseTransfer(transferAccess, setRevokedCase, freshness);
   const [feedbackCase, setFeedbackCase] = useState<Summary | null>(null);
   const params = new URLSearchParams({ status: tab });
   if (tab === "in_progress") params.set("mine", "true");
   if (term) params.set("q", term);
-  const path = apiPaths.cases + "?" + params.toString();
+  const filters = params.toString();
+  const path = apiPaths.cases + "?" + filters;
+  const filter = {
+    key: filters,
+    status: tab,
+    mine: tab === "in_progress" ? accountId : undefined,
+  };
+  const listKey = [accountId, apiPaths.cases, filters];
   const query = useQuery<Summary[]>({
-    queryKey: [accountId, apiPaths.cases, params.toString()],
+    queryKey: listKey,
     enabled: ({ state }) =>
+      !sessionSignal.aborted &&
       !debouncing &&
       !(state.error instanceof ApiError && state.error.status === 422),
-    queryFn: ({ signal }) =>
-      apiJson<Summary[]>(path, {
-        token,
-        signal: AbortSignal.any([signal, sessionSignal]),
-      }),
+    refetchInterval: ({ state }) => {
+      if (
+        dashboardAccessDenied(state.error) ||
+        (state.error instanceof ApiError && state.error.status === 422)
+      )
+        return false;
+      return legacyRows(state.data) ? 1500 : dashboardRefreshMs;
+    },
+    queryFn: async ({ signal }) => {
+      const scope = AbortSignal.any([signal, sessionSignal]);
+      const startedAt = freshness.revision();
+      const previous = client.getQueryData<Summary[]>(listKey);
+      const list = await readDashboard(
+        scope,
+        async (readSignal) => {
+          const candidate = await readCaseList<Summary>(
+            path,
+            token,
+            readSignal,
+          );
+          readSignal.throwIfAborted();
+          freshness.checkList(candidate, filter);
+          return candidate;
+        },
+        !legacyRows(previous),
+      );
+      scope.throwIfAborted();
+      const verifyCase = freshness.legacyMineConflict(list, filter);
+      if (verifyCase !== undefined) {
+        try {
+          const detail = await readDashboard(
+            scope,
+            (readSignal) =>
+              apiJson<{
+                case_id: number;
+                version: number;
+                status: string;
+                operator: { id: number; role: string } | null;
+              }>(apiPaths.caseDetail(verifyCase), {
+                token,
+                signal: readSignal,
+              }),
+            false,
+          );
+          if (
+            detail.case_id === verifyCase &&
+            caseVersion(detail.version) &&
+            detail.status === "in_progress" &&
+            detail.operator?.id === accountId &&
+            detail.operator.role === "operator"
+          )
+            freshness.observe(verifyCase, {
+              version: detail.version,
+              status: detail.status,
+              operatorId: accountId,
+            });
+        } catch (error) {
+          if (
+            !(error instanceof ApiError) ||
+            ![403, 404].includes(error.status)
+          )
+            throw error;
+        }
+      }
+      return freshness.reconcileList(
+        list,
+        client.getQueryData<Summary[]>(listKey) ?? [],
+        startedAt,
+        filter,
+      );
+    },
     gcTime: 0,
     networkMode: "always",
   });
-  const rows = query.data?.filter((row) => !kind || row.kind === kind) ?? [];
+  const rows =
+    query.data?.filter(
+      (row) =>
+        (!kind || row.kind === kind) &&
+        !(
+          tab === "in_progress" &&
+          caseVersion(row.version) &&
+          row.version <= transfer.transferredVersion(row.id)
+        ),
+    ) ?? [];
   const error = query.error instanceof ApiError ? query.error.status : null;
+  const showQueue =
+    !query.isError ||
+    (query.data !== undefined &&
+      error !== 422 &&
+      !dashboardAccessDenied(query.error));
   const removed =
     selected !== null &&
     query.isSuccess &&
@@ -145,6 +261,70 @@ function Queue({
     rows.some((row) => row.id === selected && canClose(row));
   // A transfer can finish before or after the row leaves My Cases.
   const revoked = feedbackCase?.id === revokedCase;
+  const mineButton = useRef<HTMLButtonElement>(null);
+  const focusedControl = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    // A remote transfer can remove the composer before the list refreshes.
+    const control = focusedControl.current;
+    if (!control || control.isConnected) return;
+    focusedControl.current = null;
+    if (
+      tab === "in_progress" &&
+      (removed || revoked || replyUnavailable) &&
+      document.activeElement === document.body
+    )
+      mineButton.current?.focus();
+  });
+  const handoff =
+    feedbackCase?.status === "in_progress" &&
+    caseVersion(feedbackCase.version) &&
+    (revoked || replyUnavailable)
+      ? { ...feedbackCase, version: feedbackCase.version }
+      : undefined;
+  const handoffFilters = new URLSearchParams({
+    q: handoff?.tracking_code ?? "",
+  });
+  const handoffKey = [accountId, "case-transfer-status", handoff?.id];
+  const handoffStatus = useQuery<Summary | null>({
+    queryKey: handoffKey,
+    enabled: !!handoff && !sessionSignal.aborted,
+    gcTime: 0,
+    refetchInterval: ({ state }) =>
+      dashboardAccessDenied(state.error) ? false : dashboardRefreshMs,
+    queryFn: async ({ signal }) => {
+      if (!handoff) return null;
+      const scope = AbortSignal.any([signal, sessionSignal]);
+      return readDashboard(scope, async (readSignal) => {
+        const list = await readCaseList<Summary>(
+          apiPaths.cases + "?" + handoffFilters.toString(),
+          token,
+          readSignal,
+        );
+        readSignal.throwIfAborted();
+        const row = list.rows.find((item) => item.id === handoff.id);
+        freshness.checkList(
+          { ...list, rows: row ? [row] : [] },
+          { key: "handoff" },
+        );
+        const previous = client.getQueryData<Summary | null>(handoffKey);
+        if (
+          previous &&
+          caseVersion(previous.version) &&
+          (!caseVersion(row?.version) || row.version < previous.version)
+        )
+          throw new Error("Stale transfer status");
+        return row?.status === "in_progress" &&
+          caseVersion(row.version) &&
+          row.version > handoff.version &&
+          row.operator_id !== undefined &&
+          row.operator_id !== null &&
+          row.operator_id !== accountId &&
+          row.assignee
+          ? row
+          : null;
+      });
+    },
+  });
   const transferredVersion =
     selected === null ? -1 : transfer.transferredVersion(selected);
   // After transfer, a stale queue row cannot authorize closure. Wait for
@@ -188,6 +368,7 @@ function Queue({
           <button
             type="button"
             key={value}
+            ref={value === "in_progress" ? mineButton : undefined}
             aria-pressed={tab === value}
             className="grow rounded-lg px-1 py-3 aria-pressed:bg-emerald-900 aria-pressed:text-white"
             onClick={() => {
@@ -247,10 +428,17 @@ function Queue({
         />
       )}
       {transfer.feedback}
+      {!dashboardAccessDenied(handoffStatus.error) && handoffStatus.data && (
+        <p
+          role="status"
+          className="rounded-xl bg-emerald-50 p-4 text-emerald-950"
+        >
+          پروندهٔ <bdi>{handoffStatus.data.tracking_code}</bdi> واگذار شد. مسئول
+          فعلی: {handoffStatus.data.assignee}
+        </p>
+      )}
       {!inQueue && closure}
-      {debouncing || query.isPending ? (
-        <p role="status">در حال دریافت پرونده‌ها…</p>
-      ) : error === 422 ? (
+      {error === 422 ? (
         <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-900">
           فیلترهای جست‌وجو معتبر نیستند. کد پیگیری را اصلاح کنید یا فیلترها را
           پاک کنید.
@@ -272,12 +460,23 @@ function Queue({
             {error === 401 ? "ورود دوباره" : "تلاش دوباره"}
           </button>
         </div>
-      ) : rows.length === 0 ? (
+      ) : null}
+      {debouncing || query.isPending ? (
+        <p role="status">در حال دریافت پرونده‌ها…</p>
+      ) : !showQueue ? null : rows.length === 0 ? (
         <p role="status">پرونده‌ای پیدا نشد.</p>
       ) : (
         <ul className="space-y-2">
           {rows.map((row) => (
-            <li key={row.id}>
+            <li
+              key={row.id}
+              onFocusCapture={(event) => {
+                focusedControl.current = event.target;
+              }}
+              onBlurCapture={(event) => {
+                if (event.relatedTarget) focusedControl.current = null;
+              }}
+            >
               <button
                 type="button"
                 aria-pressed={selected === row.id}
@@ -304,21 +503,24 @@ function Queue({
                   <span>{row.assignee ?? "بدون کارشناس"}</span>
                 </span>
               </button>
-              {selected === row.id && tab === "waiting" && canAccept(row) && (
-                <div className="mt-2">
-                  <AcceptCaseAction
-                    accountId={accountId}
-                    caseId={row.id}
-                    token={token}
-                    sessionSignal={sessionSignal}
-                    onReauthenticate={onReauthenticate}
-                    panel={{
-                      trackingCode: row.tracking_code,
-                      refreshing: query.isFetching,
-                    }}
-                  />
-                </div>
-              )}
+              {selected === row.id &&
+                query.isSuccess &&
+                tab === "waiting" &&
+                canAccept(row) && (
+                  <div className="mt-2">
+                    <AcceptCaseAction
+                      accountId={accountId}
+                      caseId={row.id}
+                      token={token}
+                      sessionSignal={sessionSignal}
+                      onReauthenticate={onReauthenticate}
+                      panel={{
+                        trackingCode: row.tracking_code,
+                        refreshing: query.isFetching,
+                      }}
+                    />
+                  </div>
+                )}
               {selected === row.id &&
                 tab === "in_progress" &&
                 row.status === "in_progress" &&
@@ -328,6 +530,7 @@ function Queue({
                     accountId={accountId}
                     caseId={row.id}
                     token={token}
+                    freshness={freshness}
                     onUnavailable={() => setReplyUnavailable(true)}
                     transferredVersion={transferredVersion}
                     renderAssignmentAction={(version) => (
@@ -363,6 +566,7 @@ function Queue({
       )}
       {selected !== null &&
         selected === revokedCase &&
+        query.isSuccess &&
         !rows.some((row) => row.id === selected) &&
         renderSelectedCase?.(selected)}
     </section>

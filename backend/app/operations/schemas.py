@@ -33,6 +33,8 @@ class CaseSummary(BaseModel):
     kind: str
     status: CaseStatus
     assignee: str | None
+    operator_id: int | None = None
+    version: int | None = None
 
 
 class HandoffBody(RootModel[dict[str, JsonValue]]):
