@@ -7,7 +7,7 @@ from app.assistant import stream_events
 
 async def test_disconnect_marks_reply_interrupted_and_closes_generator(monkeypatch):
     closed = False
-    db = object()
+    db = AsyncMock()
 
     class Sessions:
         @asynccontextmanager

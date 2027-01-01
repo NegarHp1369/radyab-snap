@@ -1,6 +1,9 @@
+from collections.abc import AsyncIterator
+from contextlib import aclosing
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+import anyio
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from app.accounts.dependencies import CurrentUserDep
@@ -9,6 +12,7 @@ from app.pending import Pending
 
 from .cancel import CancelResult, cancel_reply
 from .claim import claim_reply
+from .lease import acquire_lease, release_lease
 from .stream_events import stream_reply_events
 
 router = APIRouter(tags=["Assistant & summaries"])
@@ -23,11 +27,35 @@ async def stream_reply(
 ) -> StreamingResponse:
     sessions = request.app.state.sessions
 
-    async with sessions.begin() as db:
-        await claim_reply(db, id, request_id, user)
+    lease = await sessions.kw["bind"].connect()
+    try:
+        if not await acquire_lease(lease, request_id):
+            raise HTTPException(409, "Reply is not available")
+        async with sessions.begin() as db:
+            await claim_reply(db, id, request_id, user)
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await lease.invalidate()
+            await lease.close()
+        raise
+
+    async def leased_events() -> AsyncIterator[str]:
+        try:
+            async with aclosing(stream_reply_events(sessions, id, request_id)) as events:
+                async for event in events:
+                    yield event
+        finally:
+            with anyio.CancelScope(shield=True):
+                try:
+                    await release_lease(lease, request_id)
+                except BaseException:
+                    await lease.invalidate()
+                    raise
+                finally:
+                    await lease.close()
 
     return StreamingResponse(
-        stream_reply_events(sessions, id, request_id),
+        leased_events(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-store",

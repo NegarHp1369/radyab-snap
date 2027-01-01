@@ -17,7 +17,7 @@ def parse_event(event: str) -> tuple[str, dict]:
 
 class FakeSessions:
     def __init__(self):
-        self.db = object()
+        self.db = AsyncMock()
         self.transaction_finished = False
 
     @asynccontextmanager

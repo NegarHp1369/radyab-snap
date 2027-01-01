@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from datetime import UTC, datetime
 from uuid import UUID
 
 import anyio
@@ -13,7 +14,8 @@ from app.models import AIRequest, Case
 from .complete import complete_reply
 from .events import format_event
 from .lifecycle import mark_reply_failed, mark_reply_interrupted
-from .service import generate_reply
+from .service import current_request, generate_reply
+from .token_usage import text_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,7 @@ async def stream_reply_events(
 ) -> AsyncIterator[str]:
     """Clean up an abandoned response even when the request task is cancelled."""
     finished = False
+    context_token = current_request.set(request_id)
     try:
         async with aclosing(_stream_reply_events(sessions, case_id, request_id)) as events:
             async for event in events:
@@ -56,10 +59,13 @@ async def stream_reply_events(
         finished = True
         raise
     finally:
-        if not finished:
-            with anyio.CancelScope(shield=True):
-                async with sessions.begin() as db:
-                    await mark_reply_interrupted(db, case_id, request_id, "client_disconnected")
+        try:
+            if not finished:
+                with anyio.CancelScope(shield=True):
+                    async with sessions.begin() as db:
+                        await mark_reply_interrupted(db, case_id, request_id, "client_disconnected")
+        finally:
+            current_request.reset(context_token)
 
 
 async def _stream_reply_events(
@@ -112,6 +118,21 @@ async def _stream_reply_events(
                     return
 
                 chunks.append(chunk)
+                async with sessions.begin() as db:
+                    await db.execute(
+                        sa.update(AIRequest)
+                        .where(
+                            AIRequest.case_id == case_id,
+                            AIRequest.request_id == request_id,
+                            AIRequest.status == "streaming",
+                        )
+                        .values(
+                            first_chunk_at=sa.func.coalesce(
+                                AIRequest.first_chunk_at, datetime.now(UTC)
+                            ),
+                            output_tokens=text_tokens("".join(chunks)),
+                        )
+                    )
                 yield format_event(
                     "delta",
                     case_id=case_id,

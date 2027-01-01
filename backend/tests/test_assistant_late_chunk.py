@@ -19,7 +19,7 @@ async def test_late_chunk_is_not_sent_after_reply_is_interrupted(monkeypatch):
     class FakeSessions:
         @asynccontextmanager
         async def begin(self):
-            yield object()
+            yield AsyncMock()
 
     async def delayed_reply(sessions, case_id):
         yield "بخش اول"
