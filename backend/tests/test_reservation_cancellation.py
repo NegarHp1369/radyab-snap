@@ -1,141 +1,24 @@
 """Tickets 27 and 28: retrying a lost cancellation must target the original reservation."""
 
 import asyncio
-from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from secrets import token_urlsafe
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
-from argon2 import PasswordHasher
-from httpx import ASGITransport, AsyncClient, ReadError, Response
-from sqlalchemy import delete, func, select, text, update
+from httpx import ReadError, Response
+from reservation_scenario import Scenario, active_reservation
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.main import create_app
-from app.models import Case, CaseEvent, Item, Message, Reservation, Trip, User, Vehicle
-from app.settings import Settings
+from app.models import Case, CaseEvent, Item, Message, Reservation
+
+scenario = pytest.fixture(active_reservation)
 
 
 async def lose_response(response: Response) -> None:
     # HTTPX runs this hook after the ASGI app has finished, before the client gets the reply.
     assert response.status_code == 200
     raise ReadError("Lost cancellation response", request=response.request)
-
-
-@dataclass
-class Scenario:
-    sessions: async_sessionmaker[AsyncSession]
-    client: AsyncClient
-    operator: User
-    other: User
-    other_token: str = field(repr=False)
-    item: Item
-    first: Case
-    second: Case
-    original: Reservation
-
-    async def cancel(
-        self, key: UUID, reason: str = "private reason", *, target: int | None = None
-    ) -> Response:
-        return await self.client.post(
-            f"reservations/{target if target is not None else self.original.id}/cancel",
-            headers={"Idempotency-Key": str(key)},
-            json={"reason": reason},
-        )
-
-    async def reserve_for_second_case(self) -> int:
-        created = await self.client.post(
-            f"items/{self.item.id}/reservations",
-            headers={"Idempotency-Key": str(uuid4())},
-            json={"case_id": self.second.id, "reason": "new claim", "chat_version": 0},
-        )
-        assert created.status_code == 201
-        return created.json()["reservation_id"]
-
-
-@pytest.fixture
-async def scenario(database_url: str) -> AsyncIterator[Scenario]:
-    app = create_app(Settings(_env_file=None, database_url=database_url, llm_mode="mock"))
-    password = token_urlsafe()
-    hashed = PasswordHasher().hash(password)
-
-    def account(role: str) -> User:
-        return User(username=uuid4().hex, display_name=role, role=role, password_hash=hashed)
-
-    operator, other = account("operator"), account("operator")
-    passengers = [account("passenger"), account("passenger")]
-    vehicle = Vehicle(plate=uuid4().hex, model="test", color="blue")
-    item = Item()
-    async with (
-        app.router.lifespan_context(app),
-        AsyncClient(transport=ASGITransport(app=app), base_url="http://test/api/v1/") as client,
-    ):
-        sessions = app.state.sessions
-        async with sessions.begin() as db:
-            db.add_all([operator, other, *passengers, vehicle, item])
-            await db.flush()
-            trips = [
-                Trip(
-                    passenger_id=user.id,
-                    vehicle_id=vehicle.id,
-                    origin="A",
-                    destination="B",
-                    ended_at=datetime.now(UTC),
-                )
-                for user in passengers
-            ]
-            db.add_all(trips)
-            await db.flush()
-            # The same operator owns both cases, so an ownership check cannot mask a wrong ID.
-            first, second = [
-                Case(
-                    trip_id=trip.id,
-                    tracking_code=uuid4().hex,
-                    operator_id=operator.id,
-                    kind="keys",
-                    status="in_progress",
-                )
-                for trip in trips
-            ]
-            db.add_all([first, second])
-            await db.flush()
-            original = Reservation(
-                item_id=item.id,
-                case_id=first.id,
-                reserved_by=operator.id,
-                status="active",
-                reserve_reason="first claim",
-            )
-            db.add(original)
-
-        case_ids = [first.id, second.id]
-
-        async def login(user: User) -> str:
-            response = await client.post(
-                "auth/login", json={"username": user.username, "password": password}
-            )
-            assert response.status_code == 200
-            return "Bearer " + response.json()["access_token"]
-
-        try:
-            other_token = await login(other)
-            client.headers["Authorization"] = await login(operator)
-            yield Scenario(
-                sessions, client, operator, other, other_token, item, first, second, original
-            )
-        finally:
-            async with sessions.begin() as db:
-                for model in (Message, CaseEvent, Reservation):
-                    await db.execute(delete(model).where(model.case_id.in_(case_ids)))
-                await db.execute(delete(Case).where(Case.id.in_(case_ids)))
-                await db.execute(delete(Trip).where(Trip.vehicle_id == vehicle.id))
-                await db.delete(item)
-                await db.delete(vehicle)
-                user_ids = [operator.id, other.id, *(user.id for user in passengers)]
-                await db.execute(delete(User).where(User.id.in_(user_ids)))
 
 
 async def test_lost_cancel_replay_leaves_the_new_reservation_active(
@@ -341,20 +224,9 @@ async def test_message_failure_rolls_back_cancellation(
 ) -> None:
     s = scenario
     key = uuid4()
-    constraint = f"reject_cancellation_message_{s.first.id}"
-    async with s.sessions.begin() as db:
-        await db.execute(
-            text(
-                f"ALTER TABLE messages ADD CONSTRAINT {constraint} "
-                f"CHECK (case_id <> {s.first.id} OR sender <> 'system') NOT VALID"
-            )
-        )
-    try:
+    async with s.reject_system_message() as constraint:
         with pytest.raises(IntegrityError, match=constraint):
             await s.cancel(key)
-    finally:
-        async with s.sessions.begin() as db:
-            await db.execute(text(f"ALTER TABLE messages DROP CONSTRAINT {constraint}"))
 
     row = await conn.execute(
         select(
