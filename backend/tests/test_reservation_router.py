@@ -1,4 +1,4 @@
-"""HTTP contract for reservation creation and cancellation."""
+"""HTTP contract for reservation creation, cancellation and delivery."""
 
 from collections.abc import AsyncIterator
 from secrets import token_urlsafe
@@ -12,6 +12,7 @@ from sqlalchemy import delete
 from app.main import create_app
 from app.models import User
 from app.reservations.cancel_schemas import CancelReservationInput, CancelReservationResult
+from app.reservations.delivery_schemas import DeliverItemInput, DeliverItemResult
 from app.reservations.schemas import ReserveItemInput, ReserveItemResult
 from app.settings import Settings
 
@@ -19,6 +20,7 @@ PATH = "/api/v1/items/8/reservations"
 BODY = {"case_id": 14, "reason": "internal evidence", "chat_version": 0}
 CANCEL_PATH = "/api/v1/reservations/27/cancel"
 CANCEL_BODY = {"reason": "private evidence"}
+DELIVER_PATH = "/api/v1/reservations/27/deliver"
 
 
 def test_reservation_contract() -> None:
@@ -137,3 +139,46 @@ async def test_cancellation_validation_keeps_input_private(client: AsyncClient) 
         response = await client.post(path, headers=supplied_headers, json=body)
         assert response.status_code == 422
         assert response.json() == {"detail": "Invalid cancellation input"}
+
+
+def test_delivery_contract() -> None:
+    assert DeliverItemInput.model_validate({}).model_dump() == {}
+    result = DeliverItemResult(reservation_id=27)
+    assert result.model_dump() == {"reservation_id": 27, "status": "delivered"}
+
+    spec = create_app(Settings(_env_file=None, preview_only=False)).openapi()
+    route = spec["paths"]["/api/v1/reservations/{id}/deliver"]["post"]
+    assert {"200", "401", "403", "404", "409", "422"} <= route["responses"].keys()
+    schema = route["responses"]["200"]["content"]["application/json"]["schema"]
+    assert schema["$ref"] == "#/components/schemas/DeliverItemResult"
+    key = next(p for p in route["parameters"] if p["name"] == "Idempotency-Key")
+    assert key["in"] == "header" and key["required"] and key["schema"]["format"] == "uuid"
+    assert not route["requestBody"].get("required", False)
+    body = route["requestBody"]["content"]["application/json"]["schema"]
+    assert body["$ref"] == "#/components/schemas/DeliverItemInput"
+
+
+@pytest.mark.parametrize(
+    ("client", "status"), [(None, 401), ("passenger", 403)], indirect=["client"]
+)
+async def test_only_operators_can_deliver(client: AsyncClient, status: int) -> None:
+    response = await client.post(DELIVER_PATH, headers={"Idempotency-Key": str(uuid4())})
+    assert response.status_code == status
+
+
+async def test_delivery_validation_keeps_input_private(client: AsyncClient) -> None:
+    headers = {"Idempotency-Key": str(uuid4())}
+    for path, supplied_headers, body in [
+        (DELIVER_PATH, headers, {"operator_id": 2}),
+        (DELIVER_PATH, headers, {"status": "delivered"}),
+        (DELIVER_PATH, headers, {"reservation_id": 28}),
+        (DELIVER_PATH, headers, {"reason": "private evidence"}),
+        (DELIVER_PATH, headers, []),
+        (DELIVER_PATH, {}, {}),
+        (DELIVER_PATH, {"Idempotency-Key": "invalid"}, {}),
+        (DELIVER_PATH.replace("/27/", "/0/"), headers, {}),
+        (DELIVER_PATH.replace("/27/", f"/{2**63}/"), headers, {}),
+    ]:
+        response = await client.post(path, headers=supplied_headers, json=body)
+        assert response.status_code == 422
+        assert response.json() == {"detail": "Invalid delivery input"}

@@ -8,17 +8,19 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.service import invalid_credentials
-from app.models import Case, CaseEvent, Item, Message, User
+from app.models import Case, CaseEvent, Item, Message, Reservation, User
 
-type Transition = Literal["reserved", "cancelled"]
+type ReservationEnd = Literal["cancelled", "delivered"]
+type Transition = Literal["reserved"] | ReservationEnd
 PUBLIC_MESSAGES = {
     "reserved": "یک وسیله برای شما رزرو شد.",
     "cancelled": "رزرو وسیله لغو شد.",
+    "delivered": "وسیله به شما تحویل داده شد.",
 }
 KEY_CONFLICT = "Idempotency key conflict"
 
@@ -102,3 +104,76 @@ async def record_transition(
     case.version += 1
     case.chat_version += 1
     item.version += 1
+
+
+async def finish_reservation(
+    db: AsyncSession,
+    *,
+    operator_id: int,
+    reservation_id: int,
+    kind: ReservationEnd,
+    request_id: UUID,
+    request_hash: str,
+    cancel_reason: str | None = None,
+) -> int:
+    """Cancel or deliver the exact reservation within the caller's transaction."""
+    # Match creation's lock order: account, case, root item, then the exact reservation.
+    await lock_active_operator(db, operator_id)
+    target = (
+        await db.execute(
+            select(Case, Reservation.item_id)
+            .join(Reservation, Reservation.case_id == Case.id)
+            .where(Reservation.id == reservation_id)
+            .with_for_update(of=Case)
+        )
+    ).one_or_none()
+    previous = await previous_transition(db, operator_id, kind, request_id, request_hash)
+    if target is None:
+        raise HTTPException(404, "Reservation not found")
+    case, item_id = target
+    if case.operator_id != operator_id:
+        raise HTTPException(403, "Forbidden")
+    if previous is not None:
+        # A successful delivery already closed the case. Recheck access, not the old state.
+        return previous.reservation_id
+    if case.status != "in_progress":
+        raise HTTPException(409, "Case is not in progress")
+
+    item = await db.scalar(select(Item).where(Item.id == item_id).with_for_update())
+    if item is None or item.merged_into_id is not None:
+        raise HTTPException(409, "Reservation item is no longer the root")
+
+    # UPDATE takes the final row lock and rechecks the active state after waiting.
+    ended_at = await db.scalar(
+        update(Reservation)
+        .where(
+            Reservation.id == reservation_id,
+            Reservation.case_id == case.id,
+            Reservation.item_id == item.id,
+            Reservation.status == "active",
+        )
+        .values(
+            status=kind,
+            ended_by=operator_id,
+            ended_at=func.greatest(Reservation.reserved_at, func.clock_timestamp()),
+            cancel_reason=cancel_reason,
+        )
+        .returning(Reservation.ended_at)
+    )
+    if ended_at is None:
+        raise HTTPException(409, "Reservation is no longer active")
+    if kind == "delivered":
+        case.status = "closed"
+        case.closed_at = ended_at
+
+    await record_transition(
+        db,
+        case,
+        item,
+        kind=kind,
+        reservation_id=reservation_id,
+        operator_id=operator_id,
+        request_id=request_id,
+        request_hash=request_hash,
+    )
+    return reservation_id
