@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
+import { CaseHistory } from "../reservations/CaseHistory";
 import { CloseCaseAction } from "../reservations/CloseCaseAction";
 import { AcceptCaseAction, AcceptanceFeedback } from "./AcceptCaseAction";
 
@@ -252,7 +253,7 @@ function Queue({
               <button
                 type="button"
                 aria-pressed={selected === row.id}
-                aria-expanded={renderSelectedCase && selected === row.id}
+                aria-expanded={selected === row.id}
                 onClick={() => select(selected === row.id ? null : row)}
                 className="w-full rounded-xl border border-slate-200 p-4 text-start aria-pressed:border-emerald-700 aria-pressed:bg-emerald-50"
               >
@@ -291,6 +292,17 @@ function Queue({
                 </div>
               )}
               {selected === row.id && inQueue && closure}
+              {selected === row.id &&
+                Number.isSafeInteger(row.id) &&
+                row.id > 0 && (
+                  <CaseHistory
+                    accountId={accountId}
+                    caseId={row.id}
+                    token={token}
+                    sessionSignal={sessionSignal}
+                    onReauthenticate={onReauthenticate}
+                  />
+                )}
               {selected === row.id && renderSelectedCase?.(row.id)}
             </li>
           ))}
