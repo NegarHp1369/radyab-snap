@@ -143,14 +143,21 @@ function Queue({
     tab === "in_progress" &&
     query.isSuccess &&
     rows.some((row) => row.id === selected && canClose(row));
-  const unavailableNotice = replyUnavailable && (
+  // A transfer can finish before or after the row leaves My Cases.
+  const revoked = feedbackCase?.id === revokedCase;
+  const transferredVersion =
+    selected === null ? -1 : transfer.transferredVersion(selected);
+  // After transfer, a stale queue row cannot authorize closure. Wait for
+  // the same fresh assignment check as replies before offering it again.
+  const verifyReassignment = transferredVersion >= 0 && !replyUnavailable;
+  const unavailableNotice = replyUnavailable && !revoked && (
     <p role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-950">
       امکان ارسال پیام به این پرونده را ندارید. ممکن است مسئول پرونده تغییر کرده
       یا پرونده بسته شده باشد. پیش‌نویس شما محفوظ است.
     </p>
   );
   const closure =
-    feedbackCase?.status === "in_progress" ? (
+    feedbackCase?.status === "in_progress" && !revoked ? (
       <CloseCaseAction
         key={feedbackCase.id}
         caseId={feedbackCase.id}
@@ -240,13 +247,6 @@ function Queue({
         />
       )}
       {transfer.feedback}
-      {replyUnavailable &&
-        (revokedCase === null || selected !== revokedCase) && (
-          <p role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-950">
-            امکان ارسال پیام به این پرونده را ندارید. ممکن است مسئول پرونده
-            تغییر کرده یا پرونده بسته شده باشد. پیش‌نویس شما محفوظ است.
-          </p>
-        )}
       {!inQueue && closure}
       {debouncing || query.isPending ? (
         <p role="status">در حال دریافت پرونده‌ها…</p>
@@ -329,19 +329,22 @@ function Queue({
                     caseId={row.id}
                     token={token}
                     onUnavailable={() => setReplyUnavailable(true)}
-                    transferredVersion={transfer.transferredVersion(row.id)}
+                    transferredVersion={transferredVersion}
                     renderAssignmentAction={(version) => (
-                      <TransferCaseAction
-                        {...transferAccess}
-                        caseId={row.id}
-                        trackingCode={row.tracking_code}
-                        version={version}
-                        transfer={transfer}
-                      />
+                      <>
+                        <TransferCaseAction
+                          {...transferAccess}
+                          caseId={row.id}
+                          trackingCode={row.tracking_code}
+                          version={version}
+                          transfer={transfer}
+                        />
+                        {inQueue && verifyReassignment && closure}
+                      </>
                     )}
                   />
                 )}
-              {selected === row.id && inQueue && closure}
+              {selected === row.id && inQueue && !verifyReassignment && closure}
               {selected === row.id &&
                 Number.isSafeInteger(row.id) &&
                 row.id > 0 && (
