@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
@@ -17,6 +18,7 @@ type Props = {
   caseId: number;
   token: string;
   onUnavailable: () => void;
+  renderAssignmentAction?: (version: number) => ReactNode;
 };
 
 type Detail = {
@@ -120,6 +122,7 @@ function Conversation({
   onUnavailable,
   sessionSignal,
   reauthenticate,
+  renderAssignmentAction,
 }: Props & { sessionSignal: AbortSignal; reauthenticate: () => void }) {
   const client = useQueryClient();
   const detailPath = apiPaths.caseDetail(caseId);
@@ -308,6 +311,7 @@ function Conversation({
       className="mt-5 rounded-2xl border border-emerald-200 p-4"
     >
       <h2 className="text-lg font-bold">گفت‌وگو با مسافر</h2>
+      {canReply && detail.data && renderAssignmentAction?.(detail.data.version)}
       {detail.isError || history.isError ? (
         <div role="alert" className="mt-3 text-red-800">
           دریافت گفت‌وگو انجام نشد.
