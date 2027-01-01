@@ -197,9 +197,169 @@ it("requires confirmation, explains conflicting reservations and refreshes after
     reason: "تأیید راننده",
   });
   expect(new Headers(sent?.headers).has("Idempotency-Key")).toBe(true);
+  const firstKey = new Headers(sent?.headers).get("Idempotency-Key");
   fireEvent.click(confirm);
   await screen.findByText(/گزارش‌ها ادغام شدند/);
+  const retried = request.mock.calls.filter(([url]) =>
+    String(url).endsWith("/merge"),
+  )[1]?.[1];
+  expect(new Headers(retried?.headers).get("Idempotency-Key")).toBe(firstKey);
   await screen.findByText(/۲ گزارش ادغام‌شده|2 گزارش ادغام‌شده/);
+});
+
+it("refreshes search, both item details and matches after a merge conflict", async () => {
+  const source = {
+    id: 11,
+    status: "available",
+    item_ids: [11],
+    reports: [merged.reports[1]],
+  };
+  const target = {
+    id: 10,
+    status: "available",
+    item_ids: [10],
+    reports: [merged.reports[0]],
+  };
+  let mergeRequested = false;
+  let itemReads = 0;
+  let matchReads = 0;
+  let listReads = 0;
+  const { request } = setup((url) => {
+    if (url === "/api/v1/items/11/merge") {
+      mergeRequested = true;
+      return Response.json({ detail: "Item state changed" }, { status: 409 });
+    }
+    if (url === "/api/v1/items/11") {
+      itemReads++;
+      return Response.json(
+        mergeRequested
+          ? { ...mergedDetail, active_reservation: null }
+          : {
+              ...source,
+              reports: [{ ...source.reports[0], private_mark: "نشان" }],
+              active_reservation: null,
+            },
+      );
+    }
+    if (url === "/api/v1/items/10")
+      return Response.json({ ...mergedDetail, active_reservation: null });
+    if (url === "/api/v1/items/11/matches") {
+      matchReads++;
+      return Response.json(mergeRequested ? [] : []);
+    }
+    if (url === "/api/v1/items/10/matches") {
+      matchReads++;
+      return Response.json([]);
+    }
+    if (url === "/api/v1/items")
+      return Response.json(mergeRequested ? [merged, independent] : [source]);
+    if (url.startsWith("/api/v1/items?")) {
+      listReads++;
+      return Response.json(
+        mergeRequested ? [merged, independent] : [target, source, independent],
+      );
+    }
+    return defaultFetch(url);
+  });
+
+  fireEvent.click(
+    (await screen.findAllByRole("button", { name: "مشاهدهٔ جزئیات" }))[0],
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "ادغام گزارش تکراری" }),
+  );
+  const option = await screen.findByRole("option", { name: /F-71/ });
+  fireEvent.change(screen.getByLabelText("گزارش مقصد"), {
+    target: { value: (option as HTMLOptionElement).value },
+  });
+  fireEvent.change(screen.getByLabelText("دلیل ادغام"), {
+    target: { value: "تأیید هم‌زمانی" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "تأیید ادغام" }));
+
+  await screen.findByText("گزارش‌ها ادغام شدند.");
+  expect(itemReads).toBeGreaterThan(1);
+  expect(matchReads).toBeGreaterThan(1);
+  expect(listReads).toBeGreaterThan(1);
+  const requestedUrls = request.mock.calls.map(([url]) => String(url));
+  expect(requestedUrls).toContain("/api/v1/items/10");
+  expect(requestedUrls).toContain("/api/v1/items/10/matches");
+  expect(requestedUrls).toContain("/api/v1/items/11/matches");
+  const mergeRequest = request.mock.calls.find(([url]) =>
+    String(url).endsWith("/merge"),
+  );
+  expect(
+    new Headers(mergeRequest?.[1]?.headers).get("Idempotency-Key"),
+  ).toBeTruthy();
+});
+
+it("recovers a lost merge response from shared server membership when the source remains root", async () => {
+  const source = {
+    id: 11,
+    status: "reserved",
+    item_ids: [11],
+    reports: [merged.reports[1]],
+  };
+  const target = {
+    id: 10,
+    status: "available",
+    item_ids: [10],
+    reports: [merged.reports[0]],
+  };
+  let mergeRequested = false;
+  const { request } = setup((url) => {
+    if (url === "/api/v1/items/11/merge") {
+      mergeRequested = true;
+      throw new TypeError("network disconnected after server commit");
+    }
+    if (url === "/api/v1/items/11")
+      return Response.json(
+        mergeRequested
+          ? {
+              ...mergedDetail,
+              id: 11,
+              item_ids: [11, 10],
+              active_reservation: null,
+            }
+          : { ...source, active_reservation: null },
+      );
+    if (url === "/api/v1/items/10")
+      return Response.json({ ...mergedDetail, active_reservation: null });
+    if (url.endsWith("/matches")) return Response.json([]);
+    if (url === "/api/v1/items") return Response.json([source]);
+    if (url.startsWith("/api/v1/items?"))
+      return Response.json(
+        mergeRequested
+          ? [{ ...merged, id: 11, item_ids: [11, 10] }, independent]
+          : [target, source, independent],
+      );
+    return defaultFetch(url);
+  });
+
+  fireEvent.click(
+    (await screen.findAllByRole("button", { name: "مشاهدهٔ جزئیات" }))[0],
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "ادغام گزارش تکراری" }),
+  );
+  const option = await screen.findByRole("option", { name: /F-71/ });
+  fireEvent.change(screen.getByLabelText("گزارش مقصد"), {
+    target: { value: (option as HTMLOptionElement).value },
+  });
+  fireEvent.change(screen.getByLabelText("دلیل ادغام"), {
+    target: { value: "رزرو مبدأ باید مرجع بماند" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "تأیید ادغام" }));
+
+  await screen.findByText("گزارش‌ها ادغام شدند.");
+  expect(
+    screen.queryByText(
+      "نتیجهٔ ادغام مشخص نیست. همان درخواست را دوباره بفرستید.",
+    ),
+  ).toBeNull();
+  expect(
+    request.mock.calls.filter(([url]) => String(url).endsWith("/merge")),
+  ).toHaveLength(1);
 });
 
 it("shows merged codes as one item and the second car's code separately", async () => {

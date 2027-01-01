@@ -134,7 +134,7 @@ export function ItemDetailPanel({
               </li>
             ))}
           </ul>
-          {detail.isSuccess && onSelectItem && (
+          {detail.data && onSelectItem && (
             <ItemMergePanel
               accountId={accountId}
               token={token}

@@ -7,6 +7,7 @@ import {
   itemStatusLabels,
   useItems,
   type ItemDetail,
+  type ItemMatch,
 } from "./useItems";
 
 type Props = {
@@ -77,6 +78,36 @@ function MergeForm({
   const selected = options?.find(
     (candidate) => candidate.id === Number(target),
   );
+  async function refreshMergeState(ids: number[]) {
+    if (sessionSignal.aborted) return;
+    const uniqueIds = [...new Set(ids)];
+    await Promise.allSettled([
+      cache.invalidateQueries({
+        queryKey: [accountId, apiPaths.items],
+        refetchType: "all",
+      }),
+      ...uniqueIds.flatMap((id) => [
+        cache.fetchQuery<ItemDetail>({
+          queryKey: [accountId, apiPaths.item(id)],
+          staleTime: 0,
+          queryFn: ({ signal }) =>
+            apiJson<ItemDetail>(apiPaths.item(id), {
+              token,
+              signal: AbortSignal.any([signal, sessionSignal]),
+            }),
+        }),
+        cache.fetchQuery<ItemMatch[]>({
+          queryKey: [accountId, apiPaths.matches(id)],
+          staleTime: 0,
+          queryFn: ({ signal }) =>
+            apiJson<ItemMatch[]>(apiPaths.matches(id), {
+              token,
+              signal: AbortSignal.any([signal, sessionSignal]),
+            }),
+        }),
+      ]),
+    ]);
+  }
   const mutation = useMutation({
     mutationFn: (decision: Decision) =>
       apiJson<Result>(apiPaths.mergeItem(itemId), {
@@ -86,26 +117,29 @@ function MergeForm({
         idempotencyKey: decision.key,
         body: { target_item_id: decision.target, reason: decision.reason },
       }),
-    onSuccess: async (result) => {
-      if (sessionSignal.aborted) return;
-      const ids = [result.root_item_id, result.merged_item_id];
-      const paths = [
-        apiPaths.items,
-        ...ids.flatMap((id) => [apiPaths.item(id), apiPaths.matches(id)]),
-      ];
-      await Promise.all(
-        paths.map((path) =>
-          cache.invalidateQueries({ queryKey: [accountId, path] }),
-        ),
-      );
+    onSuccess: async (result, decision) => {
+      await refreshMergeState([
+        itemId,
+        decision.target,
+        result.root_item_id,
+        result.merged_item_id,
+      ]);
+    },
+    onError: async (_error, decision) => {
+      await refreshMergeState([itemId, decision.target]);
     },
   });
-  if (mutation.isSuccess || item.id !== itemId) {
+  const recovered =
+    mutation.isError &&
+    mutation.variables !== undefined &&
+    item.item_ids.includes(itemId) &&
+    item.item_ids.includes(mutation.variables.target);
+  if (mutation.isSuccess || recovered) {
     const root = mutation.data?.root_item_id ?? item.id;
     return (
       <div className="rounded-xl bg-emerald-50 p-3 text-emerald-950">
         <p role="status">
-          {mutation.isSuccess
+          {mutation.isSuccess || recovered
             ? "گزارش‌ها ادغام شدند."
             : "این گزارش به مرجع دیگری منتقل شده است."}
         </p>
@@ -205,6 +239,16 @@ function MergeForm({
           >
             {mutation.isPending ? "در حال ادغام…" : "تأیید ادغام"}
           </button>
+          {mutation.isError && mutation.variables && !denied && (
+            <button
+              type="button"
+              disabled={mutation.isPending}
+              className={link}
+              onClick={() => mutation.mutate(mutation.variables)}
+            >
+              تلاش دوباره با همان کلید
+            </button>
+          )}
         </>
       )}
       {error && (
