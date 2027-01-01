@@ -190,6 +190,20 @@ it("ignores a lower sequence number and keeps the newer conversation in order", 
   expect(box().value).toBe("در حال نوشتن");
 });
 
+it("warns when a queue refresh removes the case without a local closure", async () => {
+  const { cache, list, post } = await openCase();
+  await screen.findByLabelText("پیام");
+  edit(reply.body);
+  list.mockImplementation(async () => Response.json([second]));
+  await act(async () => {
+    await cache.invalidateQueries({ queryKey: [user.id, apiPaths.cases] });
+  });
+  await screen.findByText(/امکان ارسال پیام/);
+  expect(screen.queryByLabelText("پیام")).toBeNull();
+  expect(screen.queryByText(/پرونده بدون تحویل بسته شد/)).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
 it("keeps a newer assignment when older case data arrives on refresh", async () => {
   const { cache, readDetail, post } = await openCase();
   await screen.findByLabelText("پیام");
