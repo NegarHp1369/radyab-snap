@@ -2,7 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
+import { CaseHistory } from "../reservations/CaseHistory";
+import { CloseCaseAction } from "../reservations/CloseCaseAction";
 import { AcceptCaseAction, AcceptanceFeedback } from "./AcceptCaseAction";
+import { OperatorReply } from "./OperatorReply";
 
 const tabs = [
   ["waiting", "در انتظار"],
@@ -30,6 +33,15 @@ function canAccept(row: Summary) {
   return (
     row.status === "waiting" &&
     row.assignee === null &&
+    Number.isSafeInteger(row.id) &&
+    row.id > 0
+  );
+}
+
+function canClose(row: Summary) {
+  return (
+    row.status === "in_progress" &&
+    row.assignee !== null &&
     Number.isSafeInteger(row.id) &&
     row.id > 0
   );
@@ -68,10 +80,8 @@ function Queue({
   }, [term, debouncing]);
   const [kind, setKind] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
-  const [feedbackCase, setFeedbackCase] = useState<Pick<
-    Summary,
-    "id" | "tracking_code"
-  > | null>(null);
+  const [replyUnavailable, setReplyUnavailable] = useState(false);
+  const [feedbackCase, setFeedbackCase] = useState<Summary | null>(null);
   const params = new URLSearchParams({ status: tab });
   if (tab === "in_progress") params.set("mine", "true");
   if (term) params.set("q", term);
@@ -99,14 +109,19 @@ function Queue({
   useEffect(() => {
     if (!removed) return;
     // A queue refresh can remove the row before its result has been read.
+    // User navigation and filter changes clear the selection via select().
+    if (tab === "in_progress") setReplyUnavailable(true);
     setSelected(null);
     onSelect?.(null);
-  }, [removed, onSelect]);
+  }, [removed, tab, onSelect]);
   function select(row: Summary | null) {
+    setReplyUnavailable(false);
     const id = row?.id ?? null;
     setFeedbackCase(
-      row && tab === "waiting" && canAccept(row)
-        ? { id: row.id, tracking_code: row.tracking_code }
+      row &&
+        ((tab === "waiting" && canAccept(row)) ||
+          (tab === "in_progress" && canClose(row)))
+        ? row
         : null,
     );
     if (id === selected) return;
@@ -118,6 +133,33 @@ function Queue({
     setSearch(value);
     if (!value.trim()) setSettledSearch("");
   }
+  // Keep the outcome visible after a refresh removes a closed case from "mine".
+  const inQueue =
+    tab === "in_progress" &&
+    query.isSuccess &&
+    rows.some((row) => row.id === selected && canClose(row));
+  const unavailableNotice = replyUnavailable && (
+    <p role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-950">
+      امکان ارسال پیام به این پرونده را ندارید. ممکن است مسئول پرونده تغییر کرده
+      یا پرونده بسته شده باشد. پیش‌نویس شما محفوظ است.
+    </p>
+  );
+  const closure =
+    feedbackCase?.status === "in_progress" ? (
+      <CloseCaseAction
+        key={feedbackCase.id}
+        caseId={feedbackCase.id}
+        trackingCode={feedbackCase.tracking_code}
+        accountId={accountId}
+        token={token}
+        sessionSignal={sessionSignal}
+        onReauthenticate={onReauthenticate}
+        inQueue={inQueue}
+        unavailableNotice={unavailableNotice}
+      />
+    ) : (
+      unavailableNotice
+    );
   return (
     <section
       dir="rtl"
@@ -185,13 +227,14 @@ function Queue({
           پاک کردن فیلترها
         </button>
       </div>
-      {feedbackCase && (
+      {feedbackCase?.status === "waiting" && (
         <AcceptanceFeedback
           accountId={accountId}
           caseId={feedbackCase.id}
           trackingCode={feedbackCase.tracking_code}
         />
       )}
+      {!inQueue && closure}
       {debouncing || query.isPending ? (
         <p role="status">در حال دریافت پرونده‌ها…</p>
       ) : error === 422 ? (
@@ -225,7 +268,7 @@ function Queue({
               <button
                 type="button"
                 aria-pressed={selected === row.id}
-                aria-expanded={renderSelectedCase && selected === row.id}
+                aria-expanded={selected === row.id}
                 onClick={() => select(selected === row.id ? null : row)}
                 className="w-full rounded-xl border border-slate-200 p-4 text-start aria-pressed:border-emerald-700 aria-pressed:bg-emerald-50"
               >
@@ -263,6 +306,29 @@ function Queue({
                   />
                 </div>
               )}
+              {selected === row.id &&
+                tab === "in_progress" &&
+                row.status === "in_progress" &&
+                !replyUnavailable && (
+                  <OperatorReply
+                    accountId={accountId}
+                    caseId={row.id}
+                    token={token}
+                    onUnavailable={() => setReplyUnavailable(true)}
+                  />
+                )}
+              {selected === row.id && inQueue && closure}
+              {selected === row.id &&
+                Number.isSafeInteger(row.id) &&
+                row.id > 0 && (
+                  <CaseHistory
+                    accountId={accountId}
+                    caseId={row.id}
+                    token={token}
+                    sessionSignal={sessionSignal}
+                    onReauthenticate={onReauthenticate}
+                  />
+                )}
               {selected === row.id && renderSelectedCase?.(row.id)}
             </li>
           ))}

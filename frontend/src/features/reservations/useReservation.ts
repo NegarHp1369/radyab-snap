@@ -100,7 +100,7 @@ type Attempt = Submission & {
   code: string;
 };
 
-function uncertain(error: unknown) {
+export function uncertain(error: unknown) {
   return (
     !(error instanceof ApiError) ||
     error.status === 408 ||
@@ -112,9 +112,9 @@ function uncertain(error: unknown) {
 export function useReserveItem(access: Access, store: DraftStore) {
   return useReservationWrite<Attempt>(
     access,
-    store,
     apiPaths.reserveItem(access.itemId),
     (sent) => sent.body.case_id,
+    { onSuccess: (sent) => store.confirm(sent.draftKey, sent.draft) },
   );
 }
 
@@ -126,19 +126,46 @@ export function useCancelReservation(
 ) {
   return useReservationWrite<Submission>(
     access,
-    store,
     apiPaths.cancelReservation(active.reservation_id),
     () => active.case_id,
-    onResult,
+    {
+      onSuccess: (sent) => store.confirm(sent.draftKey, sent.draft),
+      onResult,
+    },
   );
 }
 
-function useReservationWrite<T extends Submission>(
+export function useDelivery(
+  access: Access,
+  active: ActiveReservation,
+  onResult: (error: Error | null) => void,
+  onUncertain: () => void,
+) {
+  return useReservationWrite<
+    { key: string },
+    { reservation_id: number; status: "delivered" }
+  >(access, apiPaths.deliver(active.reservation_id), () => active.case_id, {
+    onResult,
+    onUncertain,
+  });
+}
+
+function useReservationWrite<
+  T extends { key: string; body?: unknown },
+  Receipt = { reservation_id: number },
+>(
   { accountId, token, sessionSignal, itemId, onReauthenticate }: Access,
-  store: DraftStore,
   path: string,
   caseId: (sent: T) => number,
-  onResult?: (error: Error | null) => void,
+  {
+    onSuccess,
+    onResult,
+    onUncertain,
+  }: {
+    onSuccess?: (sent: T) => void;
+    onResult?: (error: Error | null) => void;
+    onUncertain?: () => void;
+  },
 ) {
   const client = useQueryClient();
   const submitting = useRef(false);
@@ -154,32 +181,35 @@ function useReservationWrite<T extends Submission>(
   const pending = last?.status === "pending";
   const mutation = useMutation({
     mutationKey,
+    // Keep an unanswered delivery's key until the account session is cleared.
+    gcTime: onUncertain ? Infinity : undefined,
     mutationFn: ({ key, body }: T) =>
-      apiJson<{ reservation_id: number }>(path, {
+      apiJson<Receipt>(path, {
         method: "POST",
         token,
         body,
         idempotencyKey: key,
-        signal: sessionSignal,
+        signal: onUncertain
+          ? AbortSignal.any([sessionSignal, AbortSignal.timeout(12000)])
+          : sessionSignal,
       }),
-    onSuccess: (_, sent) => store.confirm(sent.draftKey, sent.draft),
-    onSettled: (_, error, sent) => {
-      submitting.current = false;
+    onSuccess: (_, sent) => onSuccess?.(sent),
+    onSettled: async (_, error, sent) => {
       if (sessionSignal.aborted) return;
       if (error instanceof ApiError && error.status === 401)
         return onReauthenticate();
-      if (
-        error &&
-        (uncertain(error) ||
-          (error instanceof ApiError &&
-            error.detail === "Chat version conflict"))
-      )
+      if (error instanceof ApiError && error.detail === "Chat version conflict")
         return;
-      onResult?.(error);
+      const unknown = error && uncertain(error);
+      if (unknown) {
+        if (!onUncertain) return;
+        onUncertain();
+      } else {
+        onResult?.(error);
+      }
       const id = caseId(sent);
       for (const resource of [
         apiPaths.items,
-        apiPaths.item(itemId),
         apiPaths.matches(itemId),
         apiPaths.cases,
         apiPaths.caseDetail(id),
@@ -190,12 +220,21 @@ function useReservationWrite<T extends Submission>(
         void client.cancelQueries({ queryKey, fetchStatus: "fetching" });
         void client.invalidateQueries({ queryKey });
       }
+      // A poll started before the write cannot tell us whether delivery committed.
+      const queryKey = [accountId, apiPaths.item(itemId)];
+      void client.cancelQueries({ queryKey, fetchStatus: "fetching" });
+      const refresh = client.invalidateQueries({ queryKey });
+      if (unknown) await refresh;
     },
   });
   function send(attempt: T) {
     if (submitting.current || pending || sessionSignal.aborted) return;
     submitting.current = true;
-    mutation.mutate(attempt);
+    mutation.mutate(attempt, {
+      onSettled: () => {
+        submitting.current = false;
+      },
+    });
   }
   return { mutation, pending, retry, send };
 }

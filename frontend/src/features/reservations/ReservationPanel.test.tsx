@@ -452,12 +452,214 @@ it.each([
   { ...active, status: "delivered" },
   { ...active, id: 12 },
 ])(
-  "hides cancellation for a missing target, delivery or merged alias ($status, $id)",
+  "hides reservation actions for a missing target, delivery or merged alias ($status, $id)",
   async (data) => {
     setup((url) =>
       url === "/api/v1/items/10" ? Response.json(data) : undefined,
     );
     await screen.findByText(/وضعیت مرجع/);
     expect(screen.queryByRole("button", { name: "لغو رزرو" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "ثبت تحویل" })).toBeNull();
   },
 );
+
+const deliveryPath = "/api/v1/reservations/81/deliver";
+const delivered = { ...item, status: "delivered", active_reservation: null };
+const receipt = { reservation_id: 81, status: "delivered" };
+
+async function openDelivery() {
+  fireEvent.click(await screen.findByRole("button", { name: "ثبت تحویل" }));
+  return screen.getByRole<HTMLButtonElement>("button", { name: "تأیید تحویل" });
+}
+
+it("confirms the active reservation once, closes the case and refreshes the item", async () => {
+  let finish!: (response: Response) => void;
+  const pause = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  let done = false;
+  const { posts } = setup((url) => {
+    if (url === "/api/v1/items/10")
+      return Response.json(done ? delivered : active);
+    if (url === deliveryPath) return pause;
+  });
+  await openDelivery();
+  expect(screen.getByText("C-05")).toBeTruthy();
+  expect(screen.getByText(/پرونده بسته می‌شود/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "لغو رزرو" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "انصراف" }));
+  expect(posts).toHaveLength(0);
+  const confirm = await openDelivery();
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  await screen.findByText("در حال ثبت تحویل…");
+  expect(posts).toHaveLength(1);
+  expect(posts[0].body).toBeUndefined();
+  expect(new Headers(posts[0].headers).get("Authorization")).toBe(
+    "Bearer test-token",
+  );
+  expect(new Headers(posts[0].headers).get("Idempotency-Key")).toMatch(
+    /^[0-9a-f-]{36}$/,
+  );
+  done = true;
+  finish(Response.json(receipt));
+  await screen.findByText(/تحویل ثبت شد و پرونده بسته شد/);
+  await screen.findByText("تحویل‌شده");
+  expect(
+    screen.queryByRole("button", {
+      name: /لغو رزرو|ثبت تحویل|رزرو برای مسافر/,
+    }),
+  ).toBeNull();
+});
+
+it("recovers a committed delivery from a fresh read without sending a second POST", async () => {
+  let done = false;
+  const { posts } = setup((url) => {
+    if (url === "/api/v1/items/10")
+      return Response.json(done ? delivered : active);
+    if (url === deliveryPath) {
+      done = true;
+      throw new TypeError("lost response");
+    }
+  });
+  fireEvent.click(await openDelivery());
+  await screen.findByText("تحویل‌شده");
+  expect(screen.getByText(/وضعیت سرور/)).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: /تلاش دوباره|لغو رزرو|ثبت تحویل/ }),
+  ).toBeNull();
+  expect(posts).toHaveLength(1);
+});
+
+it("waits for a fresh read before offering the same delivery key on the same reservation", async () => {
+  let attempts = 0;
+  let resume!: (response: Response) => void;
+  const checking = new Promise<Response>((resolve) => {
+    resume = resolve;
+  });
+  const { posts, request } = setup((url) => {
+    if (url === "/api/v1/items/10") {
+      if (attempts === 1) return checking;
+      return Response.json(attempts === 2 ? delivered : active);
+    }
+    if (url === deliveryPath) {
+      if (++attempts === 1) return new Response(null, { status: 502 });
+      return Response.json(receipt);
+    }
+  });
+  fireEvent.click(await openDelivery());
+  await waitFor(() =>
+    expect(
+      request.mock.calls.filter(([url]) => url === "/api/v1/items/10"),
+    ).toHaveLength(2),
+  );
+  expect(
+    screen.queryByRole("button", { name: /تلاش دوباره|لغو رزرو/ }),
+  ).toBeNull();
+  resume(Response.json(active));
+  fireEvent.click(await screen.findByRole("button", { name: "تلاش دوباره" }));
+  await screen.findByText("تحویل‌شده");
+  expect(posts).toHaveLength(2);
+  const keys = posts.map((post) =>
+    new Headers(post.headers).get("Idempotency-Key"),
+  );
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+});
+
+it.each(["manual", "reconnect"])(
+  "recovers only by reading after a full outage (%s)",
+  async (mode) => {
+    let offline = false;
+    let done = false;
+    const { posts } = setup((url) => {
+      if (url === "/api/v1/items/10") {
+        if (offline) throw new TypeError("offline");
+        return Response.json(done ? delivered : active);
+      }
+      if (url === deliveryPath) {
+        offline = done = true;
+        throw new TypeError("offline");
+      }
+    });
+    fireEvent.click(await openDelivery());
+    const refresh = await screen.findByRole("button", {
+      name: "به‌روزرسانی وضعیت",
+    });
+    expect(
+      screen.queryByRole("button", { name: /لغو رزرو|ثبت تحویل|تلاش دوباره/ }),
+    ).toBeNull();
+    expect(screen.queryByText(/پرونده بسته شد/)).toBeNull();
+    offline = false;
+    if (mode === "manual") fireEvent.click(refresh);
+    else {
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+    }
+    await screen.findByText("تحویل‌شده");
+    expect(posts).toHaveLength(1);
+  },
+);
+
+it("can leave the retry prompt and still reuses the key after confirming again", async () => {
+  let count = 0;
+  const { posts } = setup((url) => {
+    if (url === "/api/v1/items/10")
+      return Response.json(count < 2 ? active : delivered);
+    if (url === deliveryPath) {
+      if (++count === 1) throw new TypeError("connection lost");
+      return Response.json(receipt);
+    }
+  });
+  fireEvent.click(await openDelivery());
+  await screen.findByRole("button", { name: "تلاش دوباره" });
+  fireEvent.click(screen.getByRole("button", { name: "انصراف" }));
+  expect(posts).toHaveLength(1);
+  expect(await cancelButton()).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "ثبت تحویل" }));
+  fireEvent.click(screen.getByRole("button", { name: "تلاش دوباره" }));
+  await screen.findByText("تحویل‌شده");
+  expect(posts).toHaveLength(2);
+  expect(new Headers(posts[1].headers).get("Idempotency-Key")).toBe(
+    new Headers(posts[0].headers).get("Idempotency-Key"),
+  );
+});
+
+it.each([403, 409, 503])(
+  "never retries delivery against a replacement after HTTP %i",
+  async (status) => {
+    let changed = false;
+    const replacement = {
+      ...active,
+      active_reservation: {
+        reservation_id: 82,
+        case_id: 6,
+        tracking_code: "C-06",
+      },
+    };
+    const { posts } = setup((url) => {
+      if (url === "/api/v1/items/10")
+        return Response.json(changed ? replacement : active);
+      if (url === deliveryPath) {
+        changed = true;
+        return new Response(null, { status });
+      }
+    });
+    fireEvent.click(await openDelivery());
+    await screen.findByText("C-06");
+    expect(
+      screen.queryByRole("button", { name: /تأیید تحویل|تلاش دوباره/ }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "ثبت تحویل" })).toBeTruthy();
+    expect(posts).toHaveLength(1);
+  },
+);
+
+it("requires a new session when delivery returns 401", async () => {
+  const { onReauthenticate } = setup((url) => {
+    if (url === "/api/v1/items/10") return Response.json(active);
+    if (url === deliveryPath) return new Response(null, { status: 401 });
+  });
+  fireEvent.click(await openDelivery());
+  await waitFor(() => expect(onReauthenticate).toHaveBeenCalledOnce());
+});
