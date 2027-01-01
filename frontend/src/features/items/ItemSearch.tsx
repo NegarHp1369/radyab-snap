@@ -12,6 +12,8 @@ import {
 } from "./useItems";
 
 type Props = {
+  selectedItemId: number | null;
+  onSelectItem: (id: number | null) => void;
   accountId: number;
   token: string;
   sessionSignal: AbortSignal;
@@ -30,10 +32,16 @@ export function ItemSearch(props: Props) {
   return <Search key={props.accountId} {...props} />;
 }
 
-function Search({ accountId, token, sessionSignal, onReauthenticate }: Props) {
+function Search({
+  accountId,
+  token,
+  sessionSignal,
+  onReauthenticate,
+  selectedItemId,
+  onSelectItem,
+}: Props) {
   const [draft, setDraft] = useState<ItemFilters>(emptyItemFilters);
   const [applied, setApplied] = useState<ItemFilters>(emptyItemFilters);
-  const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
   const vehicles = useVehicles(accountId, token, sessionSignal);
   const items = useItems(accountId, token, sessionSignal, applied);
   const vehiclesDenied =
@@ -42,12 +50,10 @@ function Search({ accountId, token, sessionSignal, onReauthenticate }: Props) {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSelectedItemId(null);
     setApplied({ ...draft, trackingCode: draft.trackingCode.trim() });
   }
 
   function clear() {
-    setSelectedItemId(null);
     setDraft(emptyItemFilters);
     setApplied(emptyItemFilters);
   }
@@ -55,11 +61,12 @@ function Search({ accountId, token, sessionSignal, onReauthenticate }: Props) {
   if (selectedItemId !== null) {
     return (
       <ItemDetailPanel
+        key={selectedItemId}
         accountId={accountId}
         token={token}
         sessionSignal={sessionSignal}
         itemId={selectedItemId}
-        onBack={() => setSelectedItemId(null)}
+        onBack={() => onSelectItem(null)}
         onReauthenticate={onReauthenticate}
       />
     );
@@ -176,7 +183,7 @@ function Search({ accountId, token, sessionSignal, onReauthenticate }: Props) {
       </form>
       <ItemResults
         items={items}
-        onSelectItem={setSelectedItemId}
+        onSelectItem={onSelectItem}
         onReauthenticate={onReauthenticate}
       />
     </section>

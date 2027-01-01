@@ -1,18 +1,69 @@
-from fastapi import APIRouter
+from typing import Annotated
+from uuid import UUID
 
+from fastapi import APIRouter, Header, Path, Response
+
+from app.accounts.dependencies import OperatorDep
+from app.db import SessionDep
+from app.errors import private_validation
 from app.pending import Pending
 
+from .cancel_schemas import CancellationError, CancelReservationInput, CancelReservationResult
+from .cancellation import cancel_reservation as cancel_reservation_service
+from .schemas import ReservationError, ReserveItemInput, ReserveItemResult
+from .service import reserve_item as reserve_item_service
+
 router = APIRouter(tags=["Reservations & delivery"])
+INVALID_INPUT = "Invalid reservation input"
+INVALID_CANCELLATION_INPUT = "Invalid cancellation input"
 
 
-@router.post("/items/{id}/reservations", status_code=501)
-async def reserve_item(id: int) -> Pending:
-    return Pending()
+@router.post(
+    "/items/{id}/reservations",
+    status_code=201,
+    responses={
+        401: {"model": ReservationError, "description": "Invalid session"},
+        403: {"model": ReservationError, "description": "Assigned operator required"},
+        404: {"model": ReservationError, "description": "Item or case not found"},
+        409: {"model": ReservationError, "description": "State, version or idempotency conflict"},
+        422: {"model": ReservationError, "description": INVALID_INPUT},
+    },
+)
+@private_validation(INVALID_INPUT)
+async def reserve_item(
+    id: Annotated[int, Path(gt=0, lt=2**63)],
+    payload: ReserveItemInput,
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+) -> ReserveItemResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await reserve_item_service(db, operator, id, idempotency_key, payload)
 
 
-@router.post("/reservations/{id}/cancel", status_code=501)
-async def cancel_reservation(id: int) -> Pending:
-    return Pending()
+@router.post(
+    "/reservations/{id}/cancel",
+    status_code=200,
+    responses={
+        401: {"model": CancellationError, "description": "Invalid session"},
+        403: {"model": CancellationError, "description": "Assigned operator required"},
+        404: {"model": CancellationError, "description": "Reservation not found"},
+        409: {"model": CancellationError, "description": "State or idempotency conflict"},
+        422: {"model": CancellationError, "description": INVALID_CANCELLATION_INPUT},
+    },
+)
+@private_validation(INVALID_CANCELLATION_INPUT)
+async def cancel_reservation(
+    id: Annotated[int, Path(gt=0, lt=2**63)],
+    payload: CancelReservationInput,
+    operator: OperatorDep,
+    db: SessionDep,
+    response: Response,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+) -> CancelReservationResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await cancel_reservation_service(db, operator, id, idempotency_key, payload)
 
 
 @router.post("/reservations/{id}/deliver", status_code=501)

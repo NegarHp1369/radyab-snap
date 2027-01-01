@@ -34,11 +34,18 @@ export type ItemSummary = {
   reports: ItemReport[];
 };
 
+export type ActiveReservation = {
+  reservation_id: number;
+  case_id: number;
+  tracking_code: string;
+};
+
 export type ItemDetail = {
   id: number;
   status: ItemStatus;
   item_ids: number[];
   reports: ItemReportDetail[];
+  active_reservation: ActiveReservation | null;
 };
 
 export type ItemMatch = {
@@ -121,12 +128,17 @@ export function useItem(
   sessionSignal: AbortSignal,
   itemId: number | null,
 ) {
-  return useQuery({
+  return useQuery<ItemDetail>({
     queryKey: [
       accountId,
       itemId === null ? apiPaths.items : apiPaths.item(itemId),
     ],
     enabled: itemId !== null,
+    // A handoff or a new reservation invalidates the current cancellation target.
+    refetchInterval: (query) =>
+      query.state.data?.status === "reserved" && !query.state.error
+        ? 2000
+        : false,
     queryFn: ({ signal }) =>
       apiJson<ItemDetail>(apiPaths.item(itemId!), {
         token,

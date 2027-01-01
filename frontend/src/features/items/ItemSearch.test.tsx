@@ -7,11 +7,15 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { useState } from "react";
 import { ApiProvider } from "../../api/ApiProvider";
+import { CurrentAccount } from "../accounts/CurrentAccount";
+import { createDraftStore } from "../accounts/drafts";
 import { ItemSearch } from "./ItemSearch";
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
 });
 
@@ -61,19 +65,77 @@ function defaultFetch(url: string): Response {
   return Response.json([merged, independent]);
 }
 
+it("restores the item URL with a fresh account session and reads the active ID again", async () => {
+  window.history.replaceState(null, "", "/items");
+  const user = { id: 3, role: "operator", display_name: "آزمایشی" } as const;
+  let reservationId = 81;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url === "/api/v1/me") return Response.json(user);
+      if (url === "/api/v1/items/10")
+        return Response.json({
+          ...mergedDetail,
+          active_reservation: {
+            reservation_id: reservationId,
+            case_id: 5,
+            tracking_code: "C-05",
+          },
+        });
+      return defaultFetch(url);
+    }),
+  );
+  function mount() {
+    return render(
+      <CurrentAccount
+        session={{
+          user,
+          access_token: "test",
+          token_type: "bearer",
+          expires_in: 1800,
+        }}
+        drafts={createDraftStore()}
+        sessionSignal={new AbortController().signal}
+        onReauthenticate={vi.fn()}
+      />,
+      { wrapper: ApiProvider },
+    );
+  }
+  const first = mount();
+  fireEvent.click(
+    (await screen.findAllByRole("button", { name: "مشاهدهٔ جزئیات" }))[0],
+  );
+  await screen.findByText(/شمارهٔ رزرو ۸۱/);
+  expect(location.pathname).toBe("/items/10");
+  first.unmount();
+  reservationId = 82;
+  mount();
+  await screen.findByText(/شمارهٔ رزرو ۸۲/);
+  expect(screen.queryByText(/شمارهٔ رزرو ۸۱/)).toBeNull();
+  expect(screen.getByRole("button", { name: "لغو رزرو" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "بازگشت به نتایج" }));
+  expect(location.pathname).toBe("/items");
+});
+
 function setup(handler: (url: string) => Response = defaultFetch) {
   const request = vi.fn<typeof fetch>(async (input) => handler(String(input)));
   vi.stubGlobal("fetch", request);
   const onReauthenticate = vi.fn();
-  render(
-    <ItemSearch
-      accountId={3}
-      token="test-token"
-      sessionSignal={new AbortController().signal}
-      onReauthenticate={onReauthenticate}
-    />,
-    { wrapper: ApiProvider },
-  );
+  function SearchWithSelection() {
+    const [selected, select] = useState<number | null>(null);
+    return (
+      <ItemSearch
+        selectedItemId={selected}
+        onSelectItem={select}
+        accountId={3}
+        token="test-token"
+        sessionSignal={new AbortController().signal}
+        onReauthenticate={onReauthenticate}
+      />
+    );
+  }
+  render(<SearchWithSelection />, { wrapper: ApiProvider });
   const itemUrls = () =>
     request.mock.calls
       .map(([url]) => String(url))
