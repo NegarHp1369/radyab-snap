@@ -85,10 +85,7 @@ function Queue({
   const [revokedCase, setRevokedCase] = useState<number | null>(null);
   const transferAccess = { accountId, token, sessionSignal, onReauthenticate };
   const transfer = useCaseTransfer(transferAccess, setRevokedCase);
-  const [feedbackCase, setFeedbackCase] = useState<Pick<
-    Summary,
-    "id" | "tracking_code"
-  > | null>(null);
+  const [feedbackCase, setFeedbackCase] = useState<Summary | null>(null);
   const params = new URLSearchParams({ status: tab });
   if (tab === "in_progress") params.set("mine", "true");
   if (term) params.set("q", term);
