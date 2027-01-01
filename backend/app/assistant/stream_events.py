@@ -7,13 +7,14 @@ from uuid import UUID
 
 import anyio
 import sqlalchemy as sa
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
 from app.models import AIRequest, Case
 from app.settings import Settings
 
 from .complete import complete_reply
 from .events import format_event
+from .lease import publication_gate
 from .lifecycle import mark_reply_failed, mark_reply_interrupted
 from .service import current_request, current_settings, generate_reply
 from .token_usage import text_tokens
@@ -48,13 +49,14 @@ async def stream_reply_events(
     case_id: int,
     request_id: UUID,
     settings: Settings | None = None,
+    lease: AsyncConnection | None = None,
 ) -> AsyncIterator[str]:
     """Clean up an abandoned response even when the request task is cancelled."""
     finished = False
     context_token = current_request.set(request_id)
     settings_token = current_settings.set(settings)
     try:
-        async with aclosing(_stream_reply_events(sessions, case_id, request_id)) as events:
+        async with aclosing(_stream_reply_events(sessions, case_id, request_id, lease)) as events:
             async for event in events:
                 yield event
         finished = True
@@ -76,6 +78,7 @@ async def _stream_reply_events(
     sessions: async_sessionmaker[AsyncSession],
     case_id: int,
     request_id: UUID,
+    lease: AsyncConnection | None = None,
 ) -> AsyncIterator[str]:
     """Stream reply events and persist the final outcome."""
     chunks: list[str] = []
@@ -106,43 +109,36 @@ async def _stream_reply_events(
                         pending.cancel()
                         with anyio.CancelScope(shield=True):
                             await asyncio.gather(pending, return_exceptions=True)
-                allowed = await can_publish_chunk(
-                    sessions,
-                    case_id,
-                    request_id,
-                )
-
-                if not allowed:
+                async with publication_gate(lease, case_id):
+                    allowed = await can_publish_chunk(sessions, case_id, request_id)
+                    updated = None
+                    if allowed:
+                        chunks.append(chunk)
+                        async with sessions.begin() as db:
+                            updated = await db.scalar(
+                                sa.update(AIRequest)
+                                .where(
+                                    AIRequest.case_id == case_id,
+                                    AIRequest.request_id == request_id,
+                                    AIRequest.status == "streaming",
+                                )
+                                .values(
+                                    first_chunk_at=sa.func.coalesce(
+                                        AIRequest.first_chunk_at, datetime.now(UTC)
+                                    ),
+                                    output_tokens=text_tokens("".join(chunks)),
+                                )
+                                .returning(AIRequest.id)
+                            )
+                        if updated is not None:
+                            yield format_event(
+                                "delta", case_id=case_id, request_id=request_id, text=chunk
+                            )
+                if not allowed or updated is None:
                     yield format_event(
-                        "error",
-                        case_id=case_id,
-                        request_id=request_id,
-                        code="reply_not_current",
+                        "error", case_id=case_id, request_id=request_id, code="reply_not_current"
                     )
                     return
-
-                chunks.append(chunk)
-                async with sessions.begin() as db:
-                    await db.execute(
-                        sa.update(AIRequest)
-                        .where(
-                            AIRequest.case_id == case_id,
-                            AIRequest.request_id == request_id,
-                            AIRequest.status == "streaming",
-                        )
-                        .values(
-                            first_chunk_at=sa.func.coalesce(
-                                AIRequest.first_chunk_at, datetime.now(UTC)
-                            ),
-                            output_tokens=text_tokens("".join(chunks)),
-                        )
-                    )
-                yield format_event(
-                    "delta",
-                    case_id=case_id,
-                    request_id=request_id,
-                    text=chunk,
-                )
     except Exception:
         logger.error("Assistant reply generation failed")
 

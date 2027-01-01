@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from typing import Annotated
@@ -21,6 +22,14 @@ from .summaries import list_summaries as list_summaries_service
 from .summaries import review_summary as review_summary_service
 
 router = APIRouter(tags=["Assistant & summaries"])
+
+
+class BoundedStreamingResponse(StreamingResponse):
+    async def stream_response(self, send):
+        async def bounded_send(message):
+            await asyncio.wait_for(send(message), timeout=5)
+
+        await super().stream_response(bounded_send)
 
 
 @router.get("/cases/{id}/stream")
@@ -47,7 +56,7 @@ async def stream_reply(
     async def leased_events() -> AsyncIterator[str]:
         try:
             async with aclosing(
-                stream_reply_events(sessions, id, request_id, request.app.state.settings)
+                stream_reply_events(sessions, id, request_id, request.app.state.settings, lease)
             ) as events:
                 async for event in events:
                     yield event
@@ -61,7 +70,7 @@ async def stream_reply(
                 finally:
                     await lease.close()
 
-    return StreamingResponse(
+    return BoundedStreamingResponse(
         leased_events(),
         media_type="text/event-stream",
         headers={

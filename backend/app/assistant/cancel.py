@@ -11,6 +11,8 @@ from app.accounts.schemas import Identity
 from app.chat.service import _authorized_case
 from app.models import AIRequest
 
+from .lease import transition_gate
+
 
 class CancelResult(BaseModel):
     case_id: int
@@ -24,6 +26,7 @@ async def cancel_reply(
     if user.role != "passenger":
         raise HTTPException(403, "Forbidden")
     async with db.begin():
+        await transition_gate(db, case_id)
         await _authorized_case(db, case_id, user, write=True)
         job = await db.scalar(
             sa.select(AIRequest)
