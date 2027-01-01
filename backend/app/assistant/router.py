@@ -3,10 +3,10 @@ from contextlib import aclosing
 from uuid import UUID
 
 import anyio
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
-from app.accounts.dependencies import CurrentUserDep
+from app.accounts.dependencies import CurrentUserDep, OperatorDep
 from app.db import SessionDep
 from app.pending import Pending
 
@@ -14,6 +14,9 @@ from .cancel import CancelResult, cancel_reply
 from .claim import claim_reply
 from .lease import acquire_lease, release_lease
 from .stream_events import stream_reply_events
+from .summaries import SummaryResult
+from .summaries import create_summary as create_summary_service
+from .summaries import list_summaries as list_summaries_service
 
 router = APIRouter(tags=["Assistant & summaries"])
 
@@ -71,14 +74,22 @@ async def cancel_stream(
     return await cancel_reply(db, id, request_id, user)
 
 
-@router.get("/cases/{id}/summaries", status_code=501)
-async def list_summaries(id: int) -> Pending:
-    return Pending()
+@router.get("/cases/{id}/summaries")
+async def list_summaries(
+    id: int, user: OperatorDep, db: SessionDep, response: Response
+) -> list[SummaryResult]:
+    response.headers["Cache-Control"] = "no-store"
+    return await list_summaries_service(db, id, user)
 
 
-@router.post("/cases/{id}/summaries", status_code=501)
-async def create_summary(id: int) -> Pending:
-    return Pending()
+@router.post("/cases/{id}/summaries")
+async def create_summary(
+    id: int, request: Request, user: OperatorDep, response: Response
+) -> SummaryResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await create_summary_service(
+        request.app.state.sessions, id, user, request.app.state.settings.llm_mode
+    )
 
 
 @router.patch("/summaries/{id}", status_code=501)
