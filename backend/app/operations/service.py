@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.schemas import Identity
 from app.accounts.service import invalid_credentials
+from app.assistant.lease import transition_gate
 from app.models import AIRequest, Case, CaseEvent, InternalNote, Message, Trip, User
 
 from .schemas import (
@@ -60,6 +61,7 @@ async def request_operator(
     request_hash = hashlib.sha256(f"request-operator:{case_id}".encode()).hexdigest()
     result = RequestOperatorResult(case_id=case_id)
     async with db.begin():
+        await transition_gate(db, case_id)
         case = await db.scalar(
             sa.select(Case)
             .join(Trip, Trip.id == Case.trip_id)

@@ -6,6 +6,7 @@ import { apiPaths } from "../../api/paths";
 import { DriverReportPage } from "../items/DriverReportPage";
 import { ItemSearch } from "../items/ItemSearch";
 import { InternalNotes } from "../operations/InternalNotes";
+import { ChatSummary } from "../operations/ChatSummary";
 import { OperatorPanel } from "../operations/OperatorPanel";
 import { DraftContext, type DraftStore } from "./drafts";
 import type { Session } from "./Login";
@@ -170,7 +171,16 @@ export function CurrentAccount({
                 sessionSignal={sessionSignal}
                 onReauthenticate={onReauthenticate}
                 renderSelectedCase={(selectedId) => (
-                  <InternalNotes caseId={selectedId} session={session} />
+                  <>
+                    <InternalNotes caseId={selectedId} session={session} />
+                    <ChatSummary
+                      caseId={selectedId}
+                      accountId={identity.data.id}
+                      token={session.access_token}
+                      sessionSignal={sessionSignal}
+                      onReauthenticate={onReauthenticate}
+                    />
+                  </>
                 )}
               />
             </>
