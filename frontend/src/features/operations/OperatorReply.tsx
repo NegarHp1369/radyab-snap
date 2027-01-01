@@ -18,6 +18,7 @@ type Props = {
   caseId: number;
   token: string;
   onUnavailable: () => void;
+  transferredVersion?: number;
   renderAssignmentAction?: (version: number) => ReactNode;
 };
 
@@ -85,9 +86,15 @@ function useReplyDraft(accountId: number, caseId: number) {
   return { draft, confirm };
 }
 
-function assigned(data: Detail | undefined, caseId: number, accountId: number) {
+function assigned(
+  data: Detail | undefined,
+  caseId: number,
+  accountId: number,
+  transferredVersion: number,
+) {
   return (
     data?.case_id === caseId &&
+    data.version > transferredVersion &&
     data.status === "in_progress" &&
     data.operator?.id === accountId &&
     data.operator.role === "operator"
@@ -120,6 +127,7 @@ function Conversation({
   caseId,
   token,
   onUnavailable,
+  transferredVersion = -1,
   sessionSignal,
   reauthenticate,
   renderAssignmentAction,
@@ -187,7 +195,8 @@ function Conversation({
   // A cached row alone cannot authorize a newly opened conversation. Another
   // panel query can also change the current assignment while this one is open.
   const verified = detail.isFetchedAfterMount && detail.isSuccess;
-  const canReply = verified && assigned(detail.data, caseId, accountId);
+  const canReply =
+    verified && assigned(detail.data, caseId, accountId, transferredVersion);
   useEffect(() => {
     if (verified && !canReply) deny();
   }, [verified, canReply, deny]);
@@ -228,7 +237,12 @@ function Conversation({
     sessionSignal.throwIfAborted();
     if (pending.current) throw new Error("Reply already pending");
     const isCurrent = () =>
-      assigned(client.getQueryData<Detail>(detailKey), caseId, accountId);
+      assigned(
+        client.getQueryData<Detail>(detailKey),
+        caseId,
+        accountId,
+        transferredVersion,
+      );
     if (!isCurrent()) {
       deny();
       throw new Error("Case no longer assigned");

@@ -291,6 +291,7 @@ function Queue({
                     caseId={row.id}
                     token={token}
                     onUnavailable={() => setReplyUnavailable(true)}
+                    transferredVersion={transfer.transferredVersion(row.id)}
                     renderAssignmentAction={(version) => (
                       <TransferCaseAction
                         {...transferAccess}
