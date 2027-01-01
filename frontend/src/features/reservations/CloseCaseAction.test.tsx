@@ -97,8 +97,9 @@ async function setup() {
   fireEvent.click(button("پرونده‌های من"));
   fireEvent.click(await screen.findByText("C-05"));
   fireEvent.click(button(action));
-  await waitFor(() => expect(read).toHaveBeenCalled());
+  await screen.findByLabelText("پیام");
   read.mockClear();
+  request.mockClear();
   const posts = () =>
     request.mock.calls
       .filter(([, init]) => init?.method === "POST")
@@ -139,6 +140,7 @@ it.each([null, 17])(
     const feedback = await screen.findByRole("status");
     expect(feedback.textContent).toContain("C-05");
     expect(feedback.textContent).toContain("پرونده بدون تحویل بسته شد");
+    expect(screen.queryByText(/امکان ارسال پیام/)).toBeNull();
     expect(feedback.textContent?.includes("رزرو لغو شد")).toBe(
       cancelled !== null,
     );
@@ -157,6 +159,19 @@ it.each([null, 17])(
   },
 );
 
+it("shows only the receipt when chat learns of closure before the queue updates", async () => {
+  const { post, read } = await setup();
+  post.mockResolvedValueOnce(receipt(null));
+  read.mockImplementation(async () => detail("closed"));
+  edit(reason);
+  fireEvent.click(button(confirm));
+  await screen.findByText(/پرونده بدون تحویل بسته شد/);
+  await waitFor(() => expect(screen.queryByLabelText("پیام")).toBeNull());
+  expect(screen.getByRole("button", { name: /C-05/ })).toBeTruthy();
+  expect(screen.queryByText(/امکان ارسال پیام/)).toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
 it("recovers a closed case without assuming delivery or resending a lost write", async () => {
   const { post, read, remove } = await setup();
   post.mockRejectedValueOnce(new TypeError("lost response"));
@@ -171,6 +186,7 @@ it("recovers a closed case without assuming delivery or resending a lost write",
     expect(screen.queryByRole("button", { name: /C-05/ })).toBeNull(),
   );
   expect(screen.queryByText(/رزرو لغو شد|تحویل ثبت شد/)).toBeNull();
+  expect(screen.queryByText(/امکان ارسال پیام/)).toBeNull();
   expect(screen.queryByText(confirm)).toBeNull();
   expect(post).toHaveBeenCalledTimes(1);
   // The recovery read is followed by the conversation's detail refresh.

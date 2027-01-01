@@ -138,18 +138,28 @@ function Queue({
     tab === "in_progress" &&
     query.isSuccess &&
     rows.some((row) => row.id === selected && canClose(row));
-  const closure = feedbackCase?.status === "in_progress" && (
-    <CloseCaseAction
-      key={feedbackCase.id}
-      caseId={feedbackCase.id}
-      trackingCode={feedbackCase.tracking_code}
-      accountId={accountId}
-      token={token}
-      sessionSignal={sessionSignal}
-      onReauthenticate={onReauthenticate}
-      inQueue={inQueue}
-    />
+  const unavailableNotice = replyUnavailable && (
+    <p role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-950">
+      امکان ارسال پیام به این پرونده را ندارید. ممکن است مسئول پرونده تغییر کرده
+      یا پرونده بسته شده باشد. پیش‌نویس شما محفوظ است.
+    </p>
   );
+  const closure =
+    feedbackCase?.status === "in_progress" ? (
+      <CloseCaseAction
+        key={feedbackCase.id}
+        caseId={feedbackCase.id}
+        trackingCode={feedbackCase.tracking_code}
+        accountId={accountId}
+        token={token}
+        sessionSignal={sessionSignal}
+        onReauthenticate={onReauthenticate}
+        inQueue={inQueue}
+        unavailableNotice={unavailableNotice}
+      />
+    ) : (
+      unavailableNotice
+    );
   return (
     <section
       dir="rtl"
@@ -223,12 +233,6 @@ function Queue({
           caseId={feedbackCase.id}
           trackingCode={feedbackCase.tracking_code}
         />
-      )}
-      {replyUnavailable && (
-        <p role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-950">
-          امکان ارسال پیام به این پرونده را ندارید. ممکن است مسئول پرونده تغییر
-          کرده یا پرونده بسته شده باشد. پیش‌نویس شما محفوظ است.
-        </p>
       )}
       {!inQueue && closure}
       {debouncing || query.isPending ? (
