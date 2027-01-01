@@ -10,6 +10,7 @@ import { useId, useRef, useState } from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
 import type { ItemDetail } from "../items/useItems";
+import type { CaseFreshness } from "./caseFreshness";
 
 type Access = {
   accountId: number;
@@ -82,6 +83,7 @@ function affectedQueries(accountId: number, caseId: number): QueryFilters {
 export function useCaseTransfer(
   { accountId, token, sessionSignal, onReauthenticate }: Access,
   revoke: (caseId: number) => void,
+  freshness: CaseFreshness,
 ) {
   const client = useQueryClient();
   const submitting = useRef(false);
@@ -93,6 +95,16 @@ export function useCaseTransfer(
   });
   const latest = attempts.at(-1);
   const pending = latest?.status === "pending";
+  const transferred = new Map<number, number>();
+  for (const { status, variables } of attempts) {
+    if (status === "success" && variables) {
+      const { caseId, body } = variables;
+      transferred.set(
+        caseId,
+        Math.max(transferred.get(caseId) ?? -1, body.version + 1),
+      );
+    }
+  }
 
   async function refresh(caseId: number) {
     const affected = affectedQueries(accountId, caseId);
@@ -123,9 +135,19 @@ export function useCaseTransfer(
         throw new Error("Unexpected transfer receipt");
       return result;
     },
-    onSuccess: (_, { caseId }) => {
+    onSuccess: (_, { caseId, body }) => {
       if (sessionSignal.aborted) return;
-      revoke(caseId);
+      const detail = client.getQueryData<{ version: number }>([
+        accountId,
+        apiPaths.caseDetail(caseId),
+      ]);
+      const known = Math.max(
+        detail?.version ?? -1,
+        freshness.current(caseId)?.version ?? -1,
+      );
+      // A lost reply can be recovered after the case has been assigned back.
+      // Its receipt confirms the old operation, not the current assignment.
+      if (known <= body.version + 1) revoke(caseId);
       void refresh(caseId);
     },
     onError: async (error, { caseId }) => {
@@ -162,13 +184,7 @@ export function useCaseTransfer(
   return {
     pending,
     blocked: pending || canRetry,
-    transferredVersion: (caseId: number) =>
-      attempts.reduce((version, attempt) => {
-        const intent = attempt.variables;
-        return attempt.status === "success" && intent?.caseId === caseId
-          ? Math.max(version, intent.body.version + 1)
-          : version;
-      }, -1),
+    transferredVersion: (caseId: number) => transferred.get(caseId) ?? -1,
     start: (intent: Omit<Intent, "idempotencyKey">) => {
       if (!canRetry) submit({ ...intent, idempotencyKey: crypto.randomUUID() });
     },

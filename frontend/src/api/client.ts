@@ -6,6 +6,8 @@ type ApiOptions = {
   signal?: AbortSignal;
   token?: string;
   idempotencyKey?: string;
+  prefer?: string;
+  onHeaders?: (headers: Headers) => void;
 };
 
 export class ApiError extends Error {
@@ -29,10 +31,19 @@ export async function apiJson<T>(
 ): Promise<T> {
   if (!path.startsWith(`${apiBase}/`))
     throw new Error("Expected a local API path");
-  const { method = "GET", signal, token, body, idempotencyKey } = options;
+  const {
+    method = "GET",
+    signal,
+    token,
+    body,
+    idempotencyKey,
+    prefer,
+    onHeaders,
+  } = options;
   const headers = new Headers({ Accept: "application/json" });
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (idempotencyKey) headers.set("Idempotency-Key", idempotencyKey);
+  if (prefer) headers.set("Prefer", prefer);
   if (body !== undefined) headers.set("Content-Type", "application/json");
 
   const response = await fetch(path, {
@@ -50,5 +61,6 @@ export async function apiJson<T>(
     }
     throw new ApiError(response.status, detail);
   }
+  onHeaders?.(response.headers);
   return response.json();
 }

@@ -38,15 +38,39 @@ NOTE_ERRORS = {
 router = APIRouter(tags=["Operator queue & notes"])
 
 
-@router.get("/cases", responses={401: {"model": AccountError}, 403: {"model": AccountError}})
+@router.get(
+    "/cases",
+    responses={
+        200: {
+            "headers": {
+                "Case-Snapshot": {
+                    "description": "PostgreSQL snapshot for the versioned case list",
+                    "schema": {"type": "string"},
+                },
+            },
+        },
+        401: {"model": AccountError},
+        403: {"model": AccountError},
+    },
+    response_model_exclude_unset=True,
+)
 async def list_cases(
     filters: Annotated[CaseFilters, Query()],
     operator: OperatorDep,
     db: SessionDep,
     response: Response,
+    prefer: Annotated[str, Header()] = "",
 ) -> list[CaseSummary]:
     response.headers["Cache-Control"] = "no-store"
-    return await find_cases(db, operator, filters)
+    response.headers["Vary"] = "Prefer"
+    include_version = "include-case-version" in {
+        preference.strip().lower() for preference in prefer.split(",")
+    }
+    rows, snapshot = await find_cases(db, operator, filters, include_version=include_version)
+    if snapshot is not None:
+        response.headers["Preference-Applied"] = "include-case-version"
+        response.headers["Case-Snapshot"] = snapshot
+    return rows
 
 
 @router.post(

@@ -12,11 +12,23 @@ import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
 import { DraftComposer } from "../accounts/DraftComposer";
 import { DraftContext, type Draft } from "../accounts/drafts";
+import {
+  acceptsAssignment,
+  caseVersion,
+  sameAssignment,
+  type CaseFreshness,
+} from "./caseFreshness";
+import {
+  dashboardAccessDenied,
+  dashboardRefreshMs,
+  readDashboard,
+} from "./dashboardRead";
 
 type Props = {
   accountId: number;
   caseId: number;
   token: string;
+  freshness: CaseFreshness;
   onUnavailable: () => void;
   transferredVersion?: number;
   renderAssignmentAction?: (version: number) => ReactNode;
@@ -45,6 +57,41 @@ type Message = {
   status: string;
   created_at: string;
 };
+
+class ConflictingAssignment extends Error {}
+
+function assignment(detail: Detail) {
+  return {
+    version: detail.version,
+    status: detail.status,
+    operatorId: detail.operator?.id ?? null,
+  };
+}
+
+function reconcileHistory(rows: Message[], previous?: Message[]): Message[] {
+  const bySequence = new Map<number, Message>();
+  const ids = new Set<number>();
+  for (const row of rows) {
+    if (!caseVersion(row.id) || row.id === 0 || !caseVersion(row.seq_no))
+      throw new Error("Invalid message identity");
+    const existing = bySequence.get(row.seq_no);
+    if (existing?.id === row.id) continue;
+    if (existing || ids.has(row.id))
+      throw new Error("Conflicting message identity");
+    ids.add(row.id);
+    bySequence.set(row.seq_no, row);
+  }
+  const ordered = [...bySequence.values()].sort((a, b) => a.seq_no - b.seq_no);
+  if (
+    ordered.some((row, index) => row.seq_no !== index + 1) ||
+    previous?.some((row, index) => ordered[index]?.id !== row.id)
+  )
+    throw new Error("Incomplete public history");
+  // A committed complete message cannot become partial in a later snapshot.
+  return ordered.map((row, index) =>
+    previous?.[index]?.status === "complete" ? previous[index] : row,
+  );
+}
 
 const time = new Intl.DateTimeFormat("fa-IR", {
   dateStyle: "short",
@@ -91,13 +138,16 @@ function assigned(
   caseId: number,
   accountId: number,
   transferredVersion: number,
-) {
+  freshness: CaseFreshness,
+): data is Detail {
+  const known = freshness.current(caseId);
   return (
     data?.case_id === caseId &&
     data.version > transferredVersion &&
     data.status === "in_progress" &&
     data.operator?.id === accountId &&
-    data.operator.role === "operator"
+    data.operator.role === "operator" &&
+    (!known || sameAssignment(assignment(data), known))
   );
 }
 
@@ -126,6 +176,7 @@ function Conversation({
   accountId,
   caseId,
   token,
+  freshness,
   onUnavailable,
   transferredVersion = -1,
   sessionSignal,
@@ -159,14 +210,21 @@ function Conversation({
     refreshLists();
   }, [onUnavailable, refreshLists]);
 
-  async function read<T>(path: string, signal: AbortSignal) {
+  async function read<T>(
+    path: string,
+    signal: AbortSignal,
+    reconcile: (data: T) => T,
+  ) {
     const combined = AbortSignal.any([signal, sessionSignal]);
     try {
-      const data = await apiJson<T>(path, { token, signal: combined });
-      combined.throwIfAborted();
-      return data;
+      return await readDashboard(combined, async (readSignal) => {
+        const data = await apiJson<T>(path, { token, signal: readSignal });
+        readSignal.throwIfAborted();
+        return reconcile(data);
+      });
     } catch (error) {
       combined.throwIfAborted();
+      if (error instanceof ConflictingAssignment) deny();
       if (error instanceof ApiError) {
         if (error.status === 401) reauthenticate();
         if (error.status === 403 || error.status === 404) deny();
@@ -178,45 +236,90 @@ function Conversation({
   const detail = useQuery({
     queryKey: detailKey,
     gcTime: 0,
-    refetchInterval: 3000,
+    refetchInterval: dashboardRefreshMs,
     queryFn: async ({ signal }) => {
-      const data = await read<Detail>(detailPath, signal);
-      const previous = client.getQueryData<Detail>(detailKey);
-      if (
-        data.case_id !== caseId ||
-        (previous &&
-          (data.version < previous.version ||
-            data.chat_version < previous.chat_version))
-      )
-        throw new Error("Unexpected case or stale version");
-      return data;
+      const data = await read<Detail>(detailPath, signal, (incoming) => {
+        if (
+          incoming.case_id !== caseId ||
+          !caseVersion(incoming.version) ||
+          !caseVersion(incoming.chat_version) ||
+          !["ai_active", "waiting", "in_progress", "closed"].includes(
+            incoming.status,
+          ) ||
+          (incoming.operator !== null &&
+            (!caseVersion(incoming.operator?.id) ||
+              incoming.operator.id === 0 ||
+              incoming.operator.role !== "operator"))
+        )
+          throw new Error("Unexpected case or version");
+
+        const previous = client.getQueryData<Detail>(detailKey);
+        const candidate = assignment(incoming);
+        const known = freshness.current(caseId);
+        if (
+          !acceptsAssignment(candidate, known) ||
+          (previous && !acceptsAssignment(candidate, assignment(previous)))
+        ) {
+          if (
+            (candidate.version === known?.version ||
+              candidate.version === previous?.version) &&
+            (candidate.status !== "in_progress" ||
+              candidate.operatorId !== accountId)
+          )
+            throw new ConflictingAssignment(
+              "Case assignment could not be confirmed",
+            );
+          throw new Error("Stale case assignment");
+        }
+        return incoming;
+      });
+      signal.throwIfAborted();
+      if (!freshness.observe(caseId, assignment(data)))
+        throw new Error("Stale case assignment");
+      return {
+        ...data,
+        chat_version: Math.max(
+          data.chat_version,
+          client.getQueryData<Detail>(detailKey)?.chat_version ?? 0,
+        ),
+      };
     },
   });
   // A cached row alone cannot authorize a newly opened conversation. Another
   // panel query can also change the current assignment while this one is open.
   const verified = detail.isFetchedAfterMount && detail.isSuccess;
+  const hasAssignment = assigned(
+    detail.data,
+    caseId,
+    accountId,
+    transferredVersion,
+    freshness,
+  );
   const canReply =
-    verified && assigned(detail.data, caseId, accountId, transferredVersion);
+    verified &&
+    hasAssignment &&
+    detail.data.version >= (freshness.current(caseId)?.version ?? 0);
   useEffect(() => {
-    if (verified && !canReply) deny();
-  }, [verified, canReply, deny]);
+    if (verified && !hasAssignment) deny();
+  }, [verified, hasAssignment, deny]);
 
   const history = useQuery({
     queryKey: historyKey,
     enabled: canReply,
     gcTime: 0,
-    refetchInterval: 3000,
-    queryFn: async ({ signal }) => {
-      const rows = await read<Message[]>(messagesPath + "?after=0", signal);
-      const previous = client.getQueryData<Message[]>(historyKey);
-      if (
-        previous &&
-        (rows.at(-1)?.seq_no ?? 0) < (previous.at(-1)?.seq_no ?? 0)
-      )
-        return previous;
-      return rows;
-    },
+    refetchInterval: dashboardRefreshMs,
+    queryFn: ({ signal }) =>
+      read<Message[]>(messagesPath + "?after=0", signal, (rows) =>
+        reconcileHistory(rows, client.getQueryData<Message[]>(historyKey)),
+      ),
   });
+  const conversation =
+    hasAssignment &&
+    history.isFetchedAfterMount &&
+    !dashboardAccessDenied(detail.error) &&
+    !dashboardAccessDenied(history.error)
+      ? history.data
+      : undefined;
 
   useEffect(() => {
     if (!history.isFetchedAfterMount || !history.data) return;
@@ -236,16 +339,22 @@ function Conversation({
   async function sendReply(sent: Draft, asNew = false) {
     sessionSignal.throwIfAborted();
     if (pending.current) throw new Error("Reply already pending");
-    const isCurrent = () =>
-      assigned(
-        client.getQueryData<Detail>(detailKey),
-        caseId,
-        accountId,
-        transferredVersion,
+    const isCurrent = () => {
+      const current = client.getQueryState<Detail>(detailKey);
+      return (
+        current?.status === "success" &&
+        assigned(
+          current.data,
+          caseId,
+          accountId,
+          transferredVersion,
+          freshness,
+        ) &&
+        current.data.version >= (freshness.current(caseId)?.version ?? 0)
       );
+    };
     if (!isCurrent()) {
-      deny();
-      throw new Error("Case no longer assigned");
+      throw new Error("Current assignment must be verified before sending");
     }
     if (asNew) {
       if (replyId(sent) !== conflictId)
@@ -325,8 +434,8 @@ function Conversation({
       className="mt-5 rounded-2xl border border-emerald-200 p-4"
     >
       <h2 className="text-lg font-bold">گفت‌وگو با مسافر</h2>
-      {canReply && detail.data && renderAssignmentAction?.(detail.data.version)}
-      {detail.isError || history.isError ? (
+      {canReply && renderAssignmentAction?.(detail.data.version)}
+      {(detail.isError || history.isError) && (
         <div role="alert" className="mt-3 text-red-800">
           دریافت گفت‌وگو انجام نشد.
           <button
@@ -337,11 +446,13 @@ function Conversation({
             تلاش دوباره
           </button>
         </div>
-      ) : !canReply || !history.isFetchedAfterMount || !history.data ? (
+      )}
+      {!conversation && !detail.isError && !history.isError && (
         <p role="status" className="mt-3">
           در حال دریافت گفت‌وگو…
         </p>
-      ) : (
+      )}
+      {conversation && (
         <>
           <p
             role="status"
@@ -351,12 +462,12 @@ function Conversation({
           >
             {notice && <span key={notice.id}>{notice.text}</span>}
           </p>
-          {history.data.length ? (
+          {conversation.length ? (
             <ol
               aria-label="تاریخچهٔ گفت‌وگو"
               className="mt-3 grid max-h-80 gap-2 overflow-y-auto"
             >
-              {history.data.map((item) => (
+              {conversation.map((item) => (
                 <li
                   key={item.id}
                   className={
@@ -386,7 +497,7 @@ function Conversation({
             <p className="mt-3 text-sm">هنوز پیامی در گفت‌وگو نیست.</p>
           )}
           <fieldset
-            disabled={conflict || resend.isPending}
+            disabled={!canReply || conflict || resend.isPending}
             onInput={() => setValidation(false)}
           >
             <DraftComposer
@@ -416,6 +527,7 @@ function Conversation({
               <button
                 type="button"
                 className="mt-2 rounded-xl bg-emerald-800 px-4 py-2 text-white"
+                disabled={!canReply}
                 onClick={() => resend.mutate(draft)}
               >
                 ارسال به‌عنوان پیام جدید

@@ -93,26 +93,26 @@ async def get_case_detail(db: AsyncSession, case_id: int, user: Identity) -> dic
 
 async def list_case_messages(
     db: AsyncSession, case_id: int, after: int, user: Identity
-) -> list[dict]:
-    await _authorized_case(db, case_id, user)
-
-    messages = await db.scalars(
-        sa.select(Message)
-        .where(Message.case_id == case_id, Message.seq_no > after)
+) -> list[MessageResult]:
+    # One PostgreSQL snapshot for the assignment and the public messages.
+    # A left join distinguishes an authorized empty history from no access.
+    owner = (
+        Trip.passenger_id == user.id if user.role == "passenger" else Case.operator_id == user.id
+    )
+    rows = await db.execute(
+        sa.select(Case.id, Message)
+        .join(Trip, Trip.id == Case.trip_id)
+        .outerjoin(Message, (Message.case_id == Case.id) & (Message.seq_no > after))
+        .where(Case.id == case_id, owner)
         .order_by(Message.seq_no.asc())
     )
-
+    history = rows.all()
+    if not history:
+        raise HTTPException(404, "Case not found")
     return [
-        {
-            "id": message.id,
-            "seq_no": message.seq_no,
-            "sender": message.sender,
-            "body": message.body,
-            "status": message.status,
-            "created_at": message.created_at,
-            "finished_at": message.finished_at,
-        }
-        for message in messages
+        MessageResult.model_validate(message, from_attributes=True)
+        for _, message in history
+        if message is not None
     ]
 
 
