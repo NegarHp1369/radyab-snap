@@ -1,5 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ApiError, apiJson } from "../../api/client";
 import { apiPaths } from "../../api/paths";
 import { CaseHistory } from "../reservations/CaseHistory";
@@ -254,6 +261,20 @@ function Queue({
     rows.some((row) => row.id === selected && canClose(row));
   // A transfer can finish before or after the row leaves My Cases.
   const revoked = feedbackCase?.id === revokedCase;
+  const mineButton = useRef<HTMLButtonElement>(null);
+  const focusedControl = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    // A remote transfer can remove the composer before the list refreshes.
+    const control = focusedControl.current;
+    if (!control || control.isConnected) return;
+    focusedControl.current = null;
+    if (
+      tab === "in_progress" &&
+      (removed || revoked || replyUnavailable) &&
+      document.activeElement === document.body
+    )
+      mineButton.current?.focus();
+  });
   const handoff =
     feedbackCase?.status === "in_progress" &&
     caseVersion(feedbackCase.version) &&
@@ -347,6 +368,7 @@ function Queue({
           <button
             type="button"
             key={value}
+            ref={value === "in_progress" ? mineButton : undefined}
             aria-pressed={tab === value}
             className="grow rounded-lg px-1 py-3 aria-pressed:bg-emerald-900 aria-pressed:text-white"
             onClick={() => {
@@ -446,7 +468,15 @@ function Queue({
       ) : (
         <ul className="space-y-2">
           {rows.map((row) => (
-            <li key={row.id}>
+            <li
+              key={row.id}
+              onFocusCapture={(event) => {
+                focusedControl.current = event.target;
+              }}
+              onBlurCapture={(event) => {
+                if (event.relatedTarget) focusedControl.current = null;
+              }}
+            >
               <button
                 type="button"
                 aria-pressed={selected === row.id}
