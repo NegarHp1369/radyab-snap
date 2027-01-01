@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.schemas import Identity
 from app.accounts.service import invalid_credentials
+from app.assistant.lease import acquire_recovery_lock
 from app.models import AIRequest, Case, CaseEvent, Message, Trip, User
 
 from .schemas import ChatInput, MessageResult, OpenCase, OpenedCase, RetryResult
@@ -56,26 +57,38 @@ async def _latest_reply(db: AsyncSession, case_id: int) -> AIRequest | None:
 
 
 async def get_case_detail(db: AsyncSession, case_id: int, user: Identity) -> dict:
-    case, operator_id, operator_name = await _authorized_case(db, case_id, user)
-
-    operator = (
-        {"id": operator_id, "display_name": operator_name, "role": "operator"}
-        if operator_id is not None
-        else None
-    )
-
-    job = await _latest_reply(db, case.id) if case.status == "ai_active" else None
-    return {
-        "retry_message_id": job.trigger_message_id if job and job.status in RETRYABLE else None,
-        "reply_request_id": job.request_id if job else None,
-        "case_id": case.id,
-        "tracking_code": case.tracking_code,
-        "kind": case.kind,
-        "status": case.status,
-        "operator": operator,
-        "version": case.version,
-        "chat_version": case.chat_version,
-    }
+    async with db.begin():
+        case, operator_id, operator_name = await _authorized_case(db, case_id, user)
+        operator = (
+            {"id": operator_id, "display_name": operator_name, "role": "operator"}
+            if operator_id is not None
+            else None
+        )
+        job = await _latest_reply(db, case.id) if case.status == "ai_active" else None
+        if job and job.status == "streaming" and await acquire_recovery_lock(db, job.request_id):
+            result = await db.execute(
+                sa.update(AIRequest)
+                .where(AIRequest.id == job.id, AIRequest.status == "streaming")
+                .values(
+                    status="interrupted",
+                    error_code="server_disconnected",
+                    finished_at=datetime.now(UTC),
+                )
+                .returning(AIRequest.trigger_message_id)
+            )
+            if result.scalar_one_or_none() is not None:
+                job.status = "interrupted"
+        return {
+            "retry_message_id": job.trigger_message_id if job and job.status in RETRYABLE else None,
+            "reply_request_id": job.request_id if job else None,
+            "case_id": case.id,
+            "tracking_code": case.tracking_code,
+            "kind": case.kind,
+            "status": case.status,
+            "operator": operator,
+            "version": case.version,
+            "chat_version": case.chat_version,
+        }
 
 
 async def list_case_messages(
